@@ -35,6 +35,8 @@ class BillingPreviewResponse(BaseModel):
 
 class InvoiceCreate(BaseModel):
     customer_id: Optional[str] = None
+    customer_name: Optional[str] = None
+    customer_phone: Optional[str] = None
     room_booking_id: Optional[str] = None
     order_id: Optional[str] = None
     discount_paise: int = 0

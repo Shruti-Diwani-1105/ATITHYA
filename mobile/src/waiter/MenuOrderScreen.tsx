@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, Modal } from "react-native";
 import { api, extractApiErrorMessage } from "../services/api";
+import { mobileSocket } from "../services/socket";
 import { showAppAlert } from "../services/notify";
 import { addToOfflineQueue } from "../services/syncQueue";
 import { MenuItem, FoodCategory, CartItem } from "../types";
@@ -15,29 +16,51 @@ export const MenuOrderScreen: React.FC<Props> = ({ destination, onOrderSubmitted
   const [categories, setCategories] = useState<FoodCategory[]>([]);
   const [selectedCatId, setSelectedCatId] = useState<string>("");
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
+  const [searchInput, setSearchInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
   const [cart, setCart] = useState<{ [id: string]: CartItem }>({});
   const [specialNotes, setSpecialNotes] = useState("");
   const [showCartModal, setShowCartModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    loadCategoriesAndMenu();
-  }, []);
-
-  const loadCategoriesAndMenu = async () => {
+  const loadCategoriesAndMenu = useCallback(async () => {
     try {
-      const catRes = await api.get("/menu/categories");
+      const [catRes, itemRes] = await Promise.all([
+        api.get("/menu/categories"),
+        api.get("/menu/items?available_only=true"),
+      ]);
       const cats = Array.isArray(catRes.data) ? catRes.data : [];
+      const items: MenuItem[] = Array.isArray(itemRes.data) ? itemRes.data : [];
       setCategories(cats);
-      if (cats.length > 0) {
-        setSelectedCatId(cats[0].id);
-      }
-      const itemRes = await api.get("/menu/items?available_only=true");
-      setMenuItems(Array.isArray(itemRes.data) ? itemRes.data : []);
+      setSelectedCatId((prev) => {
+        if (prev && cats.some((c: FoodCategory) => c.id === prev)) return prev;
+        return cats.length > 0 ? cats[0].id : "";
+      });
+      setMenuItems(items);
+      // Keep cart items in sync with updated prices/availability
+      setCart((prev) => {
+        const byId = new Map(items.map((m) => [m.id, m]));
+        const next: { [id: string]: CartItem } = {};
+        for (const [id, entry] of Object.entries(prev)) {
+          const fresh = byId.get(id);
+          if (fresh) {
+            next[id] = { ...entry, menuItem: fresh };
+          }
+        }
+        return next;
+      });
     } catch (err: any) {
       showAppAlert("Error", "Failed to load menu items");
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    loadCategoriesAndMenu();
+    mobileSocket.on("MENU_UPDATED", loadCategoriesAndMenu);
+    return () => {
+      mobileSocket.off("MENU_UPDATED", loadCategoriesAndMenu);
+    };
+  }, [loadCategoriesAndMenu]);
 
   const updateCartQty = (item: MenuItem, delta: number) => {
     setCart((prev) => {
@@ -112,9 +135,21 @@ export const MenuOrderScreen: React.FC<Props> = ({ destination, onOrderSubmitted
     }
   };
 
-  const filteredItems = selectedCatId
-    ? menuItems.filter((i) => i.category_id === selectedCatId)
-    : menuItems;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredItems = normalizedQuery
+    ? menuItems.filter((i) =>
+        `${i.name} ${i.code || ""} ${i.description || ""}`.toLowerCase().includes(normalizedQuery)
+      )
+    : (selectedCatId ? menuItems.filter((i) => i.category_id === selectedCatId) : menuItems);
+
+  const handleSearchPress = () => {
+    setSearchQuery(searchInput.trim());
+  };
+
+  const handleClearSearch = () => {
+    setSearchInput("");
+    setSearchQuery("");
+  };
 
   return (
     <View style={styles.container}>
@@ -123,6 +158,30 @@ export const MenuOrderScreen: React.FC<Props> = ({ destination, onOrderSubmitted
         <Text style={styles.bannerTitle}>Order for: {destination.label}</Text>
         <TouchableOpacity onPress={onCancel}>
           <Text style={{ color: "#DC2626", fontWeight: "700" }}>Change</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Search Bar */}
+      <View style={styles.searchBarRow}>
+        <TextInput
+          style={styles.searchInput}
+          placeholder="Search dish by name or code..."
+          placeholderTextColor="#94A3B8"
+          value={searchInput}
+          onChangeText={(text) => {
+            setSearchInput(text);
+            setSearchQuery(text.trim());
+          }}
+          returnKeyType="search"
+          onSubmitEditing={handleSearchPress}
+        />
+        {searchInput.length > 0 && (
+          <TouchableOpacity style={styles.clearBtn} onPress={handleClearSearch}>
+            <Text style={styles.clearBtnText}>Clear</Text>
+          </TouchableOpacity>
+        )}
+        <TouchableOpacity style={styles.searchBtn} onPress={handleSearchPress}>
+          <Text style={styles.searchBtnText}>Search</Text>
         </TouchableOpacity>
       </View>
 
@@ -136,10 +195,15 @@ export const MenuOrderScreen: React.FC<Props> = ({ destination, onOrderSubmitted
           contentContainerStyle={{ paddingHorizontal: 10, alignItems: "center" }}
           renderItem={({ item }) => (
             <TouchableOpacity
-              style={[styles.catPill, selectedCatId === item.id && styles.catPillActive]}
-              onPress={() => setSelectedCatId(item.id)}
+              style={[styles.catPill, selectedCatId === item.id && !normalizedQuery && styles.catPillActive]}
+              onPress={() => {
+                setSelectedCatId(item.id);
+                if (normalizedQuery) {
+                  handleClearSearch();
+                }
+              }}
             >
-              <Text style={[styles.catPillText, selectedCatId === item.id && styles.catPillTextActive]}>
+              <Text style={[styles.catPillText, selectedCatId === item.id && !normalizedQuery && styles.catPillTextActive]}>
                 {item.name}
               </Text>
             </TouchableOpacity>
@@ -152,6 +216,13 @@ export const MenuOrderScreen: React.FC<Props> = ({ destination, onOrderSubmitted
         data={filteredItems}
         keyExtractor={(item) => item.id}
         contentContainerStyle={{ padding: 12, paddingBottom: 100 }}
+        ListEmptyComponent={
+          <View style={styles.emptyWrap}>
+            <Text style={styles.emptyText}>
+              {normalizedQuery ? `No dishes match "${searchQuery}".` : "No dishes available in this category."}
+            </Text>
+          </View>
+        }
         renderItem={({ item }) => {
           const qty = cart[item.id]?.quantity || 0;
           return (
@@ -247,6 +318,14 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#F5F7FA" },
   banner: { padding: 14, backgroundColor: "#FFFFFF", borderBottomWidth: 1, borderColor: "#E2E8F0", flexDirection: "row", justifyContent: "space-between" },
   bannerTitle: { fontSize: 14, fontWeight: "700", color: "#172B4D" },
+  searchBarRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 12, paddingVertical: 8, backgroundColor: "#FFFFFF", borderBottomWidth: 1, borderColor: "#E2E8F0", gap: 8 },
+  searchInput: { flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, fontSize: 13, color: "#172B4D", backgroundColor: "#F8FAFC" },
+  searchBtn: { backgroundColor: "#172B4D", paddingHorizontal: 14, paddingVertical: 9, borderRadius: 8 },
+  searchBtnText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
+  clearBtn: { backgroundColor: "#F1F5F9", paddingHorizontal: 10, paddingVertical: 9, borderRadius: 8, borderWidth: 1, borderColor: "#CBD5E1" },
+  clearBtnText: { color: "#475569", fontSize: 12, fontWeight: "600" },
+  emptyWrap: { padding: 32, alignItems: "center" },
+  emptyText: { color: "#627D98", fontSize: 13, textAlign: "center" },
   catPill: { paddingHorizontal: 16, paddingVertical: 6, borderRadius: 20, backgroundColor: "#F1F5F9", marginRight: 8 },
   catPillActive: { backgroundColor: "#172B4D" },
   catPillText: { fontSize: 12, fontWeight: "600", color: "#475569" },

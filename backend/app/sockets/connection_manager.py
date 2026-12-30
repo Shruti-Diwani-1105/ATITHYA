@@ -61,4 +61,41 @@ class WebSocketConnectionManager:
         for dead_socket in disconnected_sockets:
             self.disconnect(dead_socket)
 
+    async def broadcast_to_role(
+        self,
+        event_name: str,
+        data: Any,
+        target_roles: List[str],
+        channel: str = "kitchen",
+        sender_socket: WebSocket = None,
+    ) -> int:
+        """Broadcast a WebSocket event to all connected clients matching any role in target_roles."""
+        allowed = {r.lower() for r in target_roles}
+        payload = {
+            "event": event_name,
+            "channel": channel,
+            "data": data,
+        }
+        message = json.dumps(payload, default=str)
+
+        delivered = 0
+        disconnected_sockets = []
+        for socket in list(self.active_connections.get("all", set())):
+            if socket == sender_socket:
+                continue
+            meta = self.connection_meta.get(socket) or {}
+            role = str(meta.get("role") or "").lower()
+            if role not in allowed:
+                continue
+            try:
+                await socket.send_text(message)
+                delivered += 1
+            except Exception as e:
+                logger.warning(f"Error sending role message to websocket: {e}")
+                disconnected_sockets.append(socket)
+
+        for dead_socket in disconnected_sockets:
+            self.disconnect(dead_socket)
+        return delivered
+
 manager = WebSocketConnectionManager()

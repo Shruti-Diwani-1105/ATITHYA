@@ -6,6 +6,7 @@ PROJECT_ROOT = Path(SPECPATH).resolve()
 
 hiddenimports = ['backend.app.main', 'uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.loops.asyncio', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.http.h11_impl', 'uvicorn.protocols.websockets.auto', 'uvicorn.protocols.websockets.websockets_impl', 'uvicorn.lifespan.on', 'uvicorn.lifespan.off', 'sqlalchemy.dialects.sqlite', 'sqlalchemy.dialects.postgresql', 'sqlalchemy.sql.default_comparator', 'psycopg2', 'bcrypt', 'jwt', 'multipart', 'pydantic_settings', 'email.mime.text', 'email.mime.multipart', 'PySide6.QtPrintSupport', 'PySide6.QtWebEngineWidgets', 'PySide6.QtWebEngineCore']
 hiddenimports += collect_submodules('backend')
+hiddenimports += collect_submodules('reportlab')
 
 
 a = Analysis(

@@ -1,6 +1,6 @@
 from typing import Optional, List
 from datetime import datetime
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 class TableBase(BaseModel):
     table_number: str
@@ -11,11 +11,16 @@ class TableBase(BaseModel):
 class TableCreate(TableBase):
     pass
 
+class TableCapacityUpdate(BaseModel):
+    seating_capacity: int = Field(..., ge=1, le=30)
+
 class TableResponse(TableBase):
     id: str
     assigned_waiter_id: Optional[str] = None
     active_order_id: Optional[str] = None
     running_total_paise: Optional[int] = 0
+    occupied_since: Optional[datetime] = None
+    occupied_seconds: Optional[int] = None
 
     class Config:
         from_attributes = True

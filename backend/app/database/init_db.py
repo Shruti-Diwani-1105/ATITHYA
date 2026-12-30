@@ -3,7 +3,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 from backend.app.database.session import engine, Base
 from backend.app.models.user import Role, User
-from backend.app.models.hotel import RoomCategory, Room, Customer
+from backend.app.models.hotel import Customer
 from backend.app.models.restaurant import Table, FoodCategory, MenuItem, MenuVariant, Disease, DiseaseMenuRule
 from backend.app.models.kitchen import KitchenStation
 from backend.app.models.billing import TaxConfiguration
@@ -11,47 +11,62 @@ from backend.app.models.inventory import Ingredient
 from backend.app.auth.security import get_password_hash
 
 
-def _ensure_order_bill_request_columns():
-    """Add bill-transfer tracking columns to existing orders tables without requiring a destructive reset."""
-    inspector = inspect(engine)
-    if "orders" not in inspector.get_table_names():
+def _drop_room_tables(bind=None):
+    """Drop deprecated room-service tables if they still exist in an existing database."""
+    target_bind = bind or engine
+    inspector = inspect(target_bind)
+    existing_tables = set(inspector.get_table_names())
+    room_tables = ["room_charges", "room_bookings", "rooms", "room_categories", "hotel_floors"]
+    to_drop = [t for t in room_tables if t in existing_tables]
+    if not to_drop:
         return
-    existing_cols = {col["name"] for col in inspector.get_columns("orders")}
-    alter_statements = []
-    if "bill_requested" not in existing_cols:
-        alter_statements.append("ALTER TABLE orders ADD COLUMN bill_requested BOOLEAN NOT NULL DEFAULT FALSE")
-    if "bill_requested_at" not in existing_cols:
-        alter_statements.append("ALTER TABLE orders ADD COLUMN bill_requested_at TIMESTAMP NULL")
-    if "bill_requested_by_id" not in existing_cols:
-        alter_statements.append("ALTER TABLE orders ADD COLUMN bill_requested_by_id VARCHAR(36) NULL")
-    if alter_statements:
-        with engine.begin() as conn:
-            for stmt in alter_statements:
-                conn.execute(text(stmt))
+    is_postgres = target_bind.dialect.name == "postgresql"
+    with target_bind.begin() as conn:
+        for t in to_drop:
+            if is_postgres:
+                conn.execute(text(f"DROP TABLE IF EXISTS {t} CASCADE"))
+            else:
+                conn.execute(text(f"DROP TABLE IF EXISTS {t}"))
 
 
-def _ensure_room_booking_gender_columns():
-    """Add male/female guest count columns to existing room_bookings tables without requiring a destructive reset."""
-    inspector = inspect(engine)
-    if "room_bookings" not in inspector.get_table_names():
-        return
-    existing_cols = {col["name"] for col in inspector.get_columns("room_bookings")}
+def _ensure_schema_columns(bind=None):
+    """Add new columns to existing tables without requiring a destructive reset."""
+    target_bind = bind or engine
+    inspector = inspect(target_bind)
+    table_names = set(inspector.get_table_names())
     alter_statements = []
-    if "male_count" not in existing_cols:
-        alter_statements.append("ALTER TABLE room_bookings ADD COLUMN male_count INTEGER NOT NULL DEFAULT 0")
-    if "female_count" not in existing_cols:
-        alter_statements.append("ALTER TABLE room_bookings ADD COLUMN female_count INTEGER NOT NULL DEFAULT 0")
+
+    if "tables" in table_names:
+        existing_cols = {col["name"] for col in inspector.get_columns("tables")}
+        if "occupied_since" not in existing_cols:
+            alter_statements.append("ALTER TABLE tables ADD COLUMN occupied_since TIMESTAMP NULL")
+
+    if "orders" in table_names:
+        existing_cols = {col["name"] for col in inspector.get_columns("orders")}
+        if "bill_requested" not in existing_cols:
+            alter_statements.append("ALTER TABLE orders ADD COLUMN bill_requested BOOLEAN NOT NULL DEFAULT FALSE")
+        if "bill_requested_at" not in existing_cols:
+            alter_statements.append("ALTER TABLE orders ADD COLUMN bill_requested_at TIMESTAMP NULL")
+        if "bill_requested_by_id" not in existing_cols:
+            alter_statements.append("ALTER TABLE orders ADD COLUMN bill_requested_by_id VARCHAR(36) NULL")
+
+    if "order_items" in table_names and target_bind.dialect.name == "postgresql":
+        for col in inspector.get_columns("order_items"):
+            if col["name"] == "menu_item_id" and not col.get("nullable", True):
+                alter_statements.append("ALTER TABLE order_items ALTER COLUMN menu_item_id DROP NOT NULL")
+
     if alter_statements:
-        with engine.begin() as conn:
+        with target_bind.begin() as conn:
             for stmt in alter_statements:
                 conn.execute(text(stmt))
 
 
 def init_db(db: Session):
     # Create all tables in database
-    Base.metadata.create_all(bind=engine)
-    _ensure_order_bill_request_columns()
-    _ensure_room_booking_gender_columns()
+    bind = db.get_bind() or engine
+    _drop_room_tables(bind)
+    Base.metadata.create_all(bind=bind)
+    _ensure_schema_columns(bind)
 
     # 1. Seed Roles (5 roles: admin, receptionist, cashier, waiter, chef)
     roles_data = [
@@ -62,9 +77,10 @@ def init_db(db: Session):
         ("chef", "Kitchen display system, order item acceptance and preparation timers", ["kitchen.*", "menu.availability"])
     ]
 
+    existing_roles = {r.name: r for r in db.query(Role).all()}
     roles_dict = {}
     for name, desc, perms in roles_data:
-        role = db.query(Role).filter(Role.name == name).first()
+        role = existing_roles.get(name)
         if not role:
             role = Role(name=name, description=desc, permissions=perms)
             db.add(role)
@@ -75,7 +91,7 @@ def init_db(db: Session):
         roles_dict[name] = role
 
     # Remove deprecated roles ('owner', 'manager') if present from an older DB
-    obsolete_roles = db.query(Role).filter(Role.name.notin_(list(roles_dict.keys()))).all()
+    obsolete_roles = [r for rname, r in existing_roles.items() if rname not in roles_dict]
     if obsolete_roles:
         obsolete_role_ids = [r.id for r in obsolete_roles]
         obsolete_users = db.query(User).filter(User.role_id.in_(obsolete_role_ids)).all()
@@ -106,8 +122,11 @@ def init_db(db: Session):
         ("chef1", "chef1@gmail.com", "chef123", "Chef Sanjeev Kapoor (Executive Chef)", "9876500007", "chef")
     ]
 
+    all_users = db.query(User).all()
+    existing_users = {u.username: u for u in all_users}
+    existing_emails = {u.email: u for u in all_users}
     for uname, email, pwd, fname, ph, rname in users_data:
-        user = db.query(User).filter(User.username == uname).first()
+        user = existing_users.get(uname)
         if not user:
             user = User(
                 username=uname,
@@ -120,9 +139,9 @@ def init_db(db: Session):
             )
             db.add(user)
         elif user.email != email and user.email.endswith("@grandimperial.com"):
-            existing_email_owner = db.query(User).filter(User.email == email).first()
-            if not existing_email_owner:
+            if email not in existing_emails:
                 user.email = email
+                existing_emails[email] = user
 
     # 3. Seed Kitchen Stations
     stations_data = [
@@ -131,56 +150,25 @@ def init_db(db: Session):
         ("Bakery", "BAKE", "Artisanal breads, pizzas and rolls"),
         ("Dessert Counter", "DESSERT", "Ice creams, pastries, puddings and sweets")
     ]
+    existing_stations = {s.code: s for s in db.query(KitchenStation).all()}
     station_dict = {}
     for name, code, desc in stations_data:
-        st = db.query(KitchenStation).filter(KitchenStation.code == code).first()
+        st = existing_stations.get(code)
         if not st:
             st = KitchenStation(name=name, code=code, description=desc, is_active=True)
             db.add(st)
             db.flush()
         station_dict[code] = st
 
-    # 4. Seed Room Categories (5.0% GST = 2.5% CGST + 2.5% SGST)
-    room_cats = [
-        ("Standard Deluxe", "STD", "Cozy modern room with queen bed, Wi-Fi & AC", 250000, 5.0, 2, 1, ["Wi-Fi", "AC", "Smart TV"]),
-        ("Executive Suite", "STE", "Spacious suite with city view, king bed and work desk", 450000, 5.0, 2, 2, ["Wi-Fi", "AC", "Smart TV", "Mini Fridge", "Bathtub"]),
-        ("Royal Heritage Villa", "ROYAL", "Ultra-luxury suite with lounge, balcony and jacuzzi", 850000, 5.0, 4, 2, ["Wi-Fi", "AC", "Smart TV", "Jacuzzi", "Balcony", "Butler Service"])
-    ]
-    cat_dict = {}
-    for name, code, desc, base_paise, tax_pct, adults, kids, facs in room_cats:
-        rc = db.query(RoomCategory).filter(RoomCategory.code == code).first()
-        if not rc:
-            rc = RoomCategory(
-                name=name, code=code, description=desc, base_price_paise=base_paise,
-                tax_rate_percent=tax_pct, max_adults=adults, max_children=kids, facilities=facs
-            )
-            db.add(rc)
-            db.flush()
-        elif rc.tax_rate_percent in (12.0, 18.0):
-            rc.tax_rate_percent = tax_pct
-        cat_dict[code] = rc
-
-    # 5. Seed Rooms
-    rooms_seed = [
-        ("101", 1, "STD"), ("102", 1, "STD"), ("103", 1, "STD"),
-        ("201", 2, "STE"), ("202", 2, "STE"),
-        ("301", 3, "ROYAL")
-    ]
-    for rnum, floor, ccode in rooms_seed:
-        r = db.query(Room).filter(Room.room_number == rnum).first()
-        if not r:
-            r = Room(room_number=rnum, floor=floor, category_id=cat_dict[ccode].id, status="available")
-            db.add(r)
-
-    # 6. Seed Restaurant Tables
+    # 4. Seed Restaurant Tables
     tables_seed = [
         ("T-01", 2, "indoor"), ("T-02", 4, "indoor"), ("T-03", 4, "indoor"),
         ("T-04", 6, "indoor"), ("T-05", 2, "outdoor"), ("T-06", 4, "outdoor"),
         ("VIP-01", 8, "vip")
     ]
+    existing_tables = {t.table_number: t for t in db.query(Table).all()}
     for tnum, cap, cat in tables_seed:
-        t = db.query(Table).filter(Table.table_number == tnum).first()
-        if not t:
+        if tnum not in existing_tables:
             t = Table(table_number=tnum, seating_capacity=cap, category=cat, status="available")
             db.add(t)
 
@@ -192,9 +180,10 @@ def init_db(db: Session):
         ("Beverages", 4, "glass-martini"),
         ("Desserts", 5, "ice-cream")
     ]
+    existing_food_cats = {fc.name: fc for fc in db.query(FoodCategory).all()}
     fcat_dict = {}
     for name, order, icon in food_cats:
-        fc = db.query(FoodCategory).filter(FoodCategory.name == name).first()
+        fc = existing_food_cats.get(name)
         if not fc:
             fc = FoodCategory(name=name, display_order=order, icon=icon, is_active=True)
             db.add(fc)
@@ -203,9 +192,7 @@ def init_db(db: Session):
 
     menu_seed = [
         ("Paneer Tikka Angara", "STAR-01", "Cottage cheese marinated in royal spices & roasted in clay tandoor", 32000, "Starters", "MAIN", True),
-        ("Murgh Malai Tikka", "STAR-02", "Tender chicken morsels blended with cream, cheese and cardamom", 42000, "Starters", "MAIN", False),
         ("Dal Makhani Bukhara", "MAIN-01", "Black lentils slow-cooked overnight with churned butter and cream", 36000, "Main Course", "MAIN", True),
-        ("Butter Chicken Imperial", "MAIN-02", "Smoked tandoori chicken simmered in rich velvety makhani gravy", 48000, "Main Course", "MAIN", False),
         ("Paneer Butter Masala", "MAIN-03", "Cubes of fresh paneer in aromatic tomato cashew nut gravy", 38000, "Main Course", "MAIN", True),
         ("Butter Garlic Naan", "BRD-01", "Crisp refined flour bread baked in tandoor with roasted garlic", 9000, "Breads & Rice", "MAIN", True),
         ("Dum Dum Biryani", "BRD-02", "Long grain basmati rice layered with fragrant saffron spices", 45000, "Breads & Rice", "MAIN", True),
@@ -215,9 +202,18 @@ def init_db(db: Session):
         ("Warm Belgium Brownie Sundae", "DES-01", "Decadent dark chocolate brownie crowned with vanilla gelato", 26000, "Desserts", "DESSERT", True)
     ]
 
+    existing_menu_items = {m.code: m for m in db.query(MenuItem).all()}
+    # Remove any non-veg dishes if unreferenced, or mark unavailable if referenced in past orders
+    for item in list(existing_menu_items.values()):
+        if not item.is_veg:
+            if not item.order_items:
+                db.delete(item)
+                existing_menu_items.pop(item.code, None)
+            else:
+                item.is_available = False
+
     for name, code, desc, price_paise, fcname, stcode, is_veg in menu_seed:
-        mi = db.query(MenuItem).filter(MenuItem.code == code).first()
-        if not mi:
+        if code not in existing_menu_items:
             mi = MenuItem(
                 name=name, code=code, description=desc, base_price_paise=price_paise,
                 tax_rate_percent=5.0, is_veg=is_veg, is_available=True,
@@ -288,9 +284,9 @@ def init_db(db: Session):
         ("Coffee Beans", "kg", 15.0, 3.0, 85000),
         ("Milk", "ltr", 50.0, 15.0, 6500)
     ]
+    existing_ingredients = {i.name: i for i in db.query(Ingredient).all()}
     for iname, unit, qty, reorder, cost in ingredients_seed:
-        ing = db.query(Ingredient).filter(Ingredient.name == iname).first()
-        if not ing:
+        if iname not in existing_ingredients:
             ing = Ingredient(name=iname, unit=unit, current_stock_quantity=qty, reorder_level=reorder, cost_per_unit_paise=cost)
             db.add(ing)
 

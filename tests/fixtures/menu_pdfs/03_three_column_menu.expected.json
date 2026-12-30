@@ -1,0 +1,55 @@
+{
+  "categories": [
+    {
+      "name": "South Indian",
+      "items": [
+        {
+          "name": "Masala Dosa",
+          "price": 160.0
+        },
+        {
+          "name": "Idli Sambar",
+          "price": 100.0
+        },
+        {
+          "name": "Medu Vada",
+          "price": 110.0
+        }
+      ]
+    },
+    {
+      "name": "Chinese",
+      "items": [
+        {
+          "name": "Hakka Noodles",
+          "price": 210.0
+        },
+        {
+          "name": "Fried Rice",
+          "price": 200.0
+        },
+        {
+          "name": "Chilli Paneer",
+          "price": 240.0
+        }
+      ]
+    },
+    {
+      "name": "Desserts",
+      "items": [
+        {
+          "name": "Gulab Jamun",
+          "price": 90.0
+        },
+        {
+          "name": "Rasmalai",
+          "price": 120.0
+        },
+        {
+          "name": "Kesar Kulfi",
+          "price": 110.0
+        }
+      ]
+    }
+  ]
+}

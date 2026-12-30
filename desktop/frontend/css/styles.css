@@ -82,11 +82,20 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
 }
 
 .brand-icon svg {
   width: 24px;
   height: 24px;
+}
+
+.brand-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+  display: block;
 }
 
 .brand-title {
@@ -276,6 +285,32 @@ body {
 }
 
 .logout-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.profile-settings-btn {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #CBD5E1;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: var(--transition);
+}
+
+.profile-settings-btn:hover {
+  color: var(--accent);
+  background: rgba(214, 168, 95, 0.18);
+  border-color: rgba(214, 168, 95, 0.45);
+}
+
+.profile-settings-btn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -1031,14 +1066,15 @@ body {
 /* Thermal Receipt Preview */
 .receipt-paper {
   background: #FFF;
-  width: 360px;
+  width: 400px;
   max-width: 100%;
   margin: 0 auto;
-  padding: 16px;
+  padding: 18px;
   border: 1px solid #CCC;
   font-family: "Consolas", "Courier New", Courier, monospace;
-  font-size: 11.5px;
-  line-height: 1.45;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.5;
   text-align: left;
   white-space: pre;
   overflow-x: auto;
@@ -1078,8 +1114,8 @@ body {
 }
 
 .auth-logo {
-  width: 52px;
-  height: 52px;
+  width: 64px;
+  height: 64px;
   background: #EFF4FF;
   border: 1px solid #DBEAFE;
   border-radius: 14px;
@@ -1088,6 +1124,7 @@ body {
   align-items: center;
   justify-content: center;
   color: var(--primary);
+  overflow: hidden;
 }
 
 .auth-logo svg {
@@ -1425,6 +1462,147 @@ body {
     box-shadow: none !important;
     width: 80mm !important;
     margin: 0 auto !important;
-    padding: 4mm !important;
+    padding: 2mm !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    line-height: 1.45 !important;
   }
+}
+
+/* PDF Menu Import Preview & Review UI */
+.pdf-review-shell {
+  width: 95vw;
+  max-width: 1440px;
+  height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface, #fff);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+}
+
+.pdf-review-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border, #e5e7eb);
+  background: var(--surface-alt, #f8fafc);
+  gap: 12px;
+}
+
+.pdf-review-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--border, #e5e7eb);
+  background: #fff;
+  font-size: 12px;
+}
+
+.pdf-review-split {
+  display: grid;
+  grid-template-columns: 44% 56%;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pdf-review-left {
+  border-right: 1px solid var(--border, #e5e7eb);
+  background: #334155;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.pdf-review-left iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  flex: 1;
+}
+
+.pdf-review-right {
+  overflow-y: auto;
+  padding: 14px 18px;
+  background: #f8fafc;
+}
+
+.import-cat-card {
+  background: #fff;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+
+.import-cat-card.unclassified {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+
+.import-cat-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: #f1f5f9;
+  border-bottom: 1px solid #e2e8f0;
+  gap: 8px;
+}
+
+.import-item-row {
+  padding: 10px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.import-item-row:last-child {
+  border-bottom: none;
+}
+
+.import-item-row.missing-price {
+  background: #fef2f2;
+}
+
+.import-item-row.low-conf {
+  background: #fffbeb;
+}
+
+.import-item-main {
+  display: grid;
+  grid-template-columns: 24px 1.6fr 95px 110px 140px auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.conf-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.conf-high { background: #dcfce7; color: #166534; }
+.conf-med { background: #fef3c7; color: #92400e; }
+.conf-low { background: #fee2e2; color: #991b1b; }
+.conf-missing { background: #fecaca; color: #7f1d1d; border: 1px solid #ef4444; }
+.conf-dup { background: #e0e7ff; color: #3730a3; }
+
+.pdf-review-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border, #e5e7eb);
+  background: #fff;
+  gap: 10px;
 }

@@ -1,0 +1,44 @@
+{
+  "categories": [
+    {
+      "name": "Beverages",
+      "items": [
+        {
+          "name": "Cold Coffee",
+          "variants": [
+            {
+              "variant_name": "Regular",
+              "price": 100.0
+            },
+            {
+              "variant_name": "Large",
+              "price": 150.0
+            }
+          ]
+        },
+        {
+          "name": "Virgin Mojito",
+          "price": 140.0
+        }
+      ]
+    },
+    {
+      "name": "Biryani",
+      "items": [
+        {
+          "name": "Hyderabadi Veg Biryani",
+          "variants": [
+            {
+              "variant_name": "Half",
+              "price": 180.0
+            },
+            {
+              "variant_name": "Full",
+              "price": 290.0
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

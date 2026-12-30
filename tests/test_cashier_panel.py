@@ -65,7 +65,10 @@ console.log(JSON.stringify({ cashierResult, adminNav }));
         assert cashier_result["allowed"] == [True, True, True]
         assert cashier_result["blocked"] == [False, False, False, False, False, False, False]
         assert cashier_result["fallbackActiveModule"] == "billing"
-        assert parsed["adminNav"] == ["dashboard", "orders", "tables", "rooms", "menu", "billing", "inventory", "reports"]
+        assert parsed["adminNav"] == [
+            "dashboard", "orders", "tables", "menu", "billing", "inventory", "reports",
+            "users-customers", "database-config", "data-backups", "admin-credentials",
+        ]
 
 
 def test_cashier_has_access_to_billing_inventory_and_reports_endpoints(client):
@@ -73,7 +76,6 @@ def test_cashier_has_access_to_billing_inventory_and_reports_endpoints(client):
     headers = {"Authorization": f"Bearer {cashier_token}"}
 
     # Billing & Invoices section endpoints
-    assert client.get("/api/v1/reservations/active", headers=headers).status_code == 200
     assert client.get("/api/v1/billing/bill-requests", headers=headers).status_code == 200
     assert client.get("/api/v1/orders/?status=served", headers=headers).status_code == 200
 
@@ -141,49 +143,8 @@ Promise.resolve(App.updateOrderStatus("ord-1", "completed")).then(() => {
         assert out["navigated"] == ["orders"]
         assert out["toasts"] and out["toasts"][0]["type"] == "success"
 
-    # Verify thermal receipt shows CGST (2.5%) and SGST (2.5%) for 5% room GST
-    rec_token = get_auth_token(client, "reception", "hotel123")
-    cashier_token = get_auth_token(client, "cashier", "cash123")
-    avail_rooms = client.get("/api/v1/rooms/?status=available", headers={"Authorization": f"Bearer {rec_token}"}).json()
-    room = avail_rooms[0]
-    from datetime import datetime, timedelta, timezone
-    checkin = client.post(
-        "/api/v1/reservations/check-in",
-        json={
-            "customer_name": "Receipt Check Guest",
-            "customer_phone": "9000011111",
-            "customer_email": "receipt.guest@example.com",
-            "customer_id_proof_type": "Aadhaar",
-            "customer_id_proof_number": "1111-2222-3333",
-            "room_id": room["id"],
-            "expected_check_out_time": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
-            "adults_count": 1,
-            "children_count": 0,
-            "advance_paid_paise": 0,
-        },
-        headers={"Authorization": f"Bearer {rec_token}"},
-    ).json()
-    inv = client.post(
-        "/api/v1/billing/invoices",
-        json={"room_booking_id": checkin["id"]},
-        headers={"Authorization": f"Bearer {cashier_token}"},
-    ).json()
-    assert inv["tax_paise"] == round(inv["subtotal_paise"] * 0.05)
-    assert inv["cgst_paise"] == inv["tax_paise"] // 2
-    assert inv["sgst_paise"] == inv["tax_paise"] - inv["cgst_paise"]
-    receipt = client.get(
-        f"/api/v1/billing/invoices/{inv['id']}/receipt-text",
-        headers={"Authorization": f"Bearer {cashier_token}"},
-    ).json()
-    assert "CGST (2.5%):" in receipt["receipt_text"]
-    assert "SGST (2.5%):" in receipt["receipt_text"]
-    client.patch(
-        f"/api/v1/rooms/{room['id']}/status",
-        json={"status": "available"},
-        headers={"Authorization": f"Bearer {rec_token}"},
-    )
-
     # Verify completing a dine-in order frees its table if no other active orders remain
+    cashier_token = get_auth_token(client, "cashier", "cash123")
     waiter_token = get_auth_token(client, "waiter1", "waiter123")
     waiter_headers = {"Authorization": f"Bearer {waiter_token}"}
     tables = client.get("/api/v1/tables/", headers=waiter_headers).json()
@@ -623,123 +584,49 @@ App.navigate = () => {};
         assert out["btnText"] == "✓ Table Available"
 
 
-def test_role_scoped_bill_visibility_for_reception_cashier_and_admin(client):
-    from datetime import datetime, timedelta, timezone
-
-    admin_token = get_auth_token(client, "admin", "admin123")
-    admin_headers = {"Authorization": f"Bearer {admin_token}"}
-    rec_token = get_auth_token(client, "reception", "hotel123")
-    rec_headers = {"Authorization": f"Bearer {rec_token}"}
-    cashier_token = get_auth_token(client, "cashier", "cash123")
-    cashier_headers = {"Authorization": f"Bearer {cashier_token}"}
+def test_thermal_receipt_matches_hotel_white_palace_format(client):
     waiter_token = get_auth_token(client, "waiter1", "waiter123")
+    cashier_token = get_auth_token(client, "cashier", "cash123")
     waiter_headers = {"Authorization": f"Bearer {waiter_token}"}
+    cashier_headers = {"Authorization": f"Bearer {cashier_token}"}
 
-    # 1. Create a food bill (restaurant)
     tables = client.get("/api/v1/tables/", headers=waiter_headers).json()
     free_table = next(t for t in tables if t["status"] == "available")
     menu_items = client.get("/api/v1/menu/items", headers=waiter_headers).json()
-    food_order = client.post(
+
+    order = client.post(
         "/api/v1/orders/",
         json={
             "order_type": "dine_in",
             "table_id": free_table["id"],
-            "items": [{"menu_item_id": menu_items[0]["id"], "quantity": 1}],
+            "items": [{"menu_item_id": menu_items[0]["id"], "quantity": 2}],
         },
         headers=waiter_headers,
     ).json()
-    food_inv = client.post(
+
+    inv = client.post(
         "/api/v1/billing/invoices",
-        json={"order_id": food_order["id"]},
+        json={"order_id": order["id"]},
         headers=cashier_headers,
     ).json()
 
-    # 2. Create a room bill (hotel_folio)
-    avail_rooms = client.get("/api/v1/rooms/?status=available", headers=rec_headers).json()
-    room = avail_rooms[0]
-    booking = client.post(
-        "/api/v1/reservations/check-in",
-        json={
-            "customer_name": "Scope Check Guest",
-            "customer_phone": "9000099999",
-            "customer_email": "scope.guest@example.com",
-            "customer_id_proof_type": "Aadhaar",
-            "customer_id_proof_number": "9999-8888-7777",
-            "room_id": room["id"],
-            "expected_check_out_time": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
-            "adults_count": 1,
-            "children_count": 0,
-            "advance_paid_paise": 0,
-        },
-        headers=rec_headers,
-    ).json()
-    room_inv = client.post(
-        "/api/v1/billing/invoices",
-        json={"room_booking_id": booking["id"], "room_status_after_checkout": "available"},
-        headers=rec_headers,
-    ).json()
+    receipt_res = client.get(f"/api/v1/billing/invoices/{inv['id']}/receipt-text", headers=cashier_headers)
+    assert receipt_res.status_code == 200
+    text = receipt_res.json()["receipt_text"]
 
-    # Receptionist sees ONLY room bills (hotel_folio)
-    rec_list = client.get("/api/v1/billing/invoices", headers=rec_headers).json()
-    rec_ids = {i["id"] for i in rec_list}
-    assert room_inv["id"] in rec_ids
-    assert food_inv["id"] not in rec_ids
-    assert client.get(f"/api/v1/billing/invoices/{food_inv['id']}", headers=rec_headers).status_code == 403
-    assert client.get(f"/api/v1/billing/invoices/{room_inv['id']}", headers=rec_headers).status_code == 200
-
-    # Cashier sees ONLY food bills (restaurant)
-    cashier_list = client.get("/api/v1/billing/invoices", headers=cashier_headers).json()
-    cashier_ids = {i["id"] for i in cashier_list}
-    assert food_inv["id"] in cashier_ids
-    assert room_inv["id"] not in cashier_ids
-    assert client.get(f"/api/v1/billing/invoices/{room_inv['id']}", headers=cashier_headers).status_code == 403
-    assert client.get(f"/api/v1/billing/invoices/{food_inv['id']}", headers=cashier_headers).status_code == 200
-
-    # Admin sees BOTH food bills and room bills
-    admin_list = client.get("/api/v1/billing/invoices", headers=admin_headers).json()
-    admin_ids = {i["id"] for i in admin_list}
-    assert food_inv["id"] in admin_ids
-    assert room_inv["id"] in admin_ids
-
-    # Admin desktop UI renders both active folios/orders and the combined All Bills filter
-    node_bin = shutil.which("node")
-    if node_bin:
-        probe_script = r"""
-const fs = require("fs");
-const vm = require("vm");
-const appCode = fs.readFileSync("desktop/frontend/js/app.js", "utf8");
-const foodInv = %s;
-const roomInv = %s;
-const elements = {};
-function makeEl(id) {
-  if (!elements[id]) {
-    elements[id] = { id, innerHTML: "", innerText: "", textContent: "", style: {}, classList: { add: () => {}, remove: () => {} }, appendChild: () => {}, remove: () => {} };
-  }
-  return elements[id];
-}
-const context = {
-  window: { location: { hash: "", origin: "http://127.0.0.1:8000" }, addEventListener: () => {} },
-  document: { getElementById: (id) => makeEl(id), querySelectorAll: () => [], createElement: () => makeEl("c") },
-  ApiClient: {
-    getUser: () => ({ role: "admin", user_id: "u-admin", full_name: "Rajesh Sharma" }),
-    getToken: () => "tok",
-    getActiveBookings: () => Promise.resolve([]),
-    getBillRequests: () => Promise.resolve([]),
-    getOrders: () => Promise.resolve([]),
-    getInvoices: () => Promise.resolve([foodInv, roomInv])
-  }
-};
-vm.createContext(context);
-vm.runInContext(appCode + "\nthis.__App = App;", context);
-const App = context.__App;
-App.currentUser = { role: "admin", user_id: "u-admin", full_name: "Rajesh Sharma" };
-App.renderBillingView().then(() => {
-  console.log(JSON.stringify({ html: makeEl("view-content").innerHTML }));
-});
-""" % (json.dumps(food_inv), json.dumps(room_inv))
-        proc = subprocess.run([node_bin, "-e", probe_script], capture_output=True, text=True, encoding="utf-8", check=True)
-        out = json.loads(proc.stdout.strip())
-        assert "Active Hotel Room Folios" in out["html"]
-        assert "All Bills (Food &amp; Room)" in out["html"]
-        assert food_inv["invoice_number"] in out["html"]
-        assert room_inv["invoice_number"] in out["html"]
+    assert "Hotel the white palace" in text
+    assert "Village - Dayapar, tehsil- Lakhpat," in text
+    assert "Dist - Kutchh Phone:" in text
+    assert "GST- 24AARFH6246A1Z1" in text
+    assert "FSSAI- 20726013001201" in text
+    assert f"Dine In: {free_table['table_number']}" in text
+    assert f"Bill No.: {inv['invoice_number']}" in text
+    assert "Item" in text and "Qty." in text and "Price" in text and "Amount" in text
+    assert "Total Qty: 2" in text
+    assert "Sub Total" in text
+    assert "CGST@2.5" in text and "2.5%" in text
+    assert "SGST@2.5" in text
+    assert "Round off" in text
+    assert "Grand Total" in text
+    assert "Not Paid" in text
+    assert "Thanks" in text

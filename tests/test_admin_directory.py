@@ -51,3 +51,112 @@ def test_admin_panel_serves_users_and_customers_view():
     assert "users-customers" in app_js
     assert "renderUsersCustomersView" in app_js
     assert "renderUsersCustomersTables" in app_js
+    assert "removeUser" in app_js
+    assert "removeCustomer" in app_js
+    assert "App.showEditUserModal" not in app_js
+    assert "App.showEditCustomerModal" not in app_js
+
+
+def test_admin_can_edit_and_remove_staff_user(client):
+    from backend.app.auth.security import get_password_hash
+    from backend.app.database.session import SessionLocal
+    from backend.app.models.user import Role, User
+
+    db = SessionLocal()
+    try:
+        role = db.query(Role).filter(Role.name == "waiter").first()
+        temp_user = User(
+            username="temp_staff_edit",
+            email="temp_staff_edit@smarthotel.local",
+            full_name="Temp Staff",
+            phone="9999911111",
+            hashed_password=get_password_hash("Temp@123"),
+            role_id=role.id,
+            is_active=True,
+        )
+        db.add(temp_user)
+        db.commit()
+        db.refresh(temp_user)
+        temp_id = temp_user.id
+    finally:
+        db.close()
+
+    admin_token = get_auth_token(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    # Edit user
+    upd = client.put(
+        f"/api/v1/auth/users/{temp_id}",
+        json={
+            "full_name": "Updated Staff Name",
+            "username": "temp_staff_updated",
+            "email": "temp_staff_updated@smarthotel.local",
+            "phone": "9888877777",
+            "role": "cashier",
+            "is_active": False,
+        },
+        headers=headers,
+    )
+    assert upd.status_code == 200, upd.text
+    body = upd.json()
+    assert body["full_name"] == "Updated Staff Name"
+    assert body["role"] == "cashier"
+    assert body["is_active"] is False
+
+    # Remove user
+    rem = client.delete(f"/api/v1/auth/users/{temp_id}", headers=headers)
+    assert rem.status_code == 200, rem.text
+
+    # Verify removed
+    users = client.get("/api/v1/auth/users", headers=headers).json()
+    assert all(u["id"] != temp_id for u in users)
+
+
+def test_admin_can_edit_and_remove_customer(client):
+    from backend.app.database.session import SessionLocal
+    from backend.app.models.hotel import Customer
+
+    db = SessionLocal()
+    try:
+        cust = Customer(
+            name="Temp Guest",
+            phone="9111122222",
+            email="tempguest@example.com",
+            customer_type="regular",
+        )
+        db.add(cust)
+        db.commit()
+        db.refresh(cust)
+        cust_id = cust.id
+    finally:
+        db.close()
+
+    admin_token = get_auth_token(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    # Edit customer
+    upd = client.put(
+        f"/api/v1/reservations/customers/{cust_id}",
+        json={
+            "name": "Temp Guest Updated",
+            "phone": "9111133333",
+            "email": "updated@example.com",
+            "customer_type": "corporate",
+            "id_proof_type": "Passport",
+            "id_proof_number": "P1234567",
+            "gstin": "24AAAAA0000A1Z5",
+        },
+        headers=headers,
+    )
+    assert upd.status_code == 200, upd.text
+    body = upd.json()
+    assert body["name"] == "Temp Guest Updated"
+    assert body["customer_type"] == "corporate"
+    assert body["gstin"] == "24AAAAA0000A1Z5"
+
+    # Remove customer
+    rem = client.delete(f"/api/v1/reservations/customers/{cust_id}", headers=headers)
+    assert rem.status_code == 200, rem.text
+
+    customers = client.get("/api/v1/reservations/customers", headers=headers).json()
+    assert all(c["id"] != cust_id for c in customers)

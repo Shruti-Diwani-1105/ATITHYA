@@ -16,10 +16,14 @@ dist/
 .env.local
 .env.*.local
 
-# Databases
+# Databases & Backups
 *.db
 *.sqlite
 *.sqlite3
+*.dump
+backups/
+backup_config.json
+uploads/
 
 # Node / Mobile / Android
 node_modules/

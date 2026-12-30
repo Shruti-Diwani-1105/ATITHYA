@@ -6,7 +6,7 @@ $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $ProjectRoot
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host " Smart Hotel System - Windows Setup" -ForegroundColor Cyan
+Write-Host " ATITHYA - Windows Setup" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 
 # Locate a real Python 3.12+ installation (ignoring the Windows Store stub)
@@ -102,7 +102,7 @@ $EnvFile = Join-Path $ProjectRoot ".env"
 if (-not (Test-Path $EnvFile)) {
     Write-Host "[3/4] Creating default Windows .env using portable SQLite database..." -ForegroundColor Yellow
     @"
-PROJECT_NAME="Smart Hotel & Restaurant Management System"
+PROJECT_NAME="ATITHYA"
 API_V1_STR="/api/v1"
 SECRET_KEY="change-this-to-a-strong-random-secret-key-in-production"
 ALGORITHM="HS256"
@@ -110,7 +110,7 @@ HOST="0.0.0.0"
 PORT=8000
 ALLOWED_ORIGINS=["*"]
 DATABASE_URL="sqlite:///./smart_hotel_dev.db"
-BUSINESS_NAME="Smart Hotel System"
+BUSINESS_NAME="ATITHYA"
 BUSINESS_ADDRESS="108 Royal Heritage Boulevard, New Delhi, India"
 BUSINESS_PHONE="+91 98765 43210"
 BUSINESS_EMAIL="contact@grandimperialpalace.com"

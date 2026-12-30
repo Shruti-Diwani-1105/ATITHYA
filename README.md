@@ -1,8 +1,8 @@
 <div align="center">
 
-# 🏨 Smart Hotel & Restaurant Management System
+# 🏨 ATITHYA — Restaurant Management Software
 
-**An enterprise-grade, local-Wi-Fi-first hospitality operating system unifying Windows desktop terminals and Android staff handhelds.**
+**An enterprise-grade, local-Wi-Fi-first restaurant & hospitality operating system unifying Windows desktop terminals and Android staff handhelds.**
 
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -83,7 +83,8 @@ flowchart LR
 
 | Module | Highlights |
 | :--- | :--- |
-| **👑 Admin Console** | Executive dashboard, financial analytics, staff directory, menu & disease-aware dietary tags, room inventory, and Excel/PDF reporting |
+| **👑 Admin Console** | Executive dashboard, financial analytics, staff directory, menu & disease-aware dietary tags, **Hybrid PDF Menu Import**, room inventory, and Excel/PDF reporting |
+| **📄 Hybrid PDF Menu Import** | Extracts categories, dishes, descriptions, prices, variants, and veg/non-veg tags from digital, scanned (OpenCV + Tesseract/Windows OCR), multi-column, and table-based PDFs ([architecture doc](docs/PDF_MENU_IMPORT.md)) |
 | **🛎️ Receptionist Desk** | Guest check-in/check-out, room allocation, advance deposit tracking, and live room-status board |
 | **💳 Cashier & Billing** | Combined room + dining folios, integer paise arithmetic, Indian GST (`CGST`/`SGST`), split payments, immutable invoices, and `80mm`/`58mm` ESC/POS receipts + A4 PDFs |
 | **🍽️ Waiter Handheld** | Table selection, dine-in & room-service order creation linked to active bookings, bill requests, and offline order queuing |
@@ -221,4 +222,5 @@ Test modules in `tests/` cover:
 - `test_mobile_flows.py` — Waiter ordering, Chef KDS lifecycle, and offline sync idempotency
 - `test_cashier_panel.py` — Combined folios, CGST/SGST tax math, and immutable invoices
 - `test_system_flows.py` — End-to-end multi-role hospitality workflows
+- `test_menu_import_pipeline.py` & `test_menu_pdf_import.py` — Hybrid PDF menu extraction accuracy, OCR, multi-column/table layouts, variants, and API workflows
 - `test_windows_compatibility.py` — Windows pathing & packaging checks

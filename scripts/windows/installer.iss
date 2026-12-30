@@ -1,15 +1,15 @@
-; Inno Setup Script for Smart Hotel System (Windows 10/11)
-#define MyAppName "Smart Hotel System"
+; Inno Setup Script for ATITHYA (Windows 10/11)
+#define MyAppName "ATITHYA"
 #define MyAppVersion "1.1.0"
-#define MyAppPublisher "Smart Hotel System"
-#define MyAppExeName "Smart Hotel System.exe"
+#define MyAppPublisher "ATITHYA"
+#define MyAppExeName "ATITHYA.exe"
 
 [Setup]
 AppId={{7E8B6C1D-4A2B-4F3A-9C1E-6A4B8E2D109F}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-DefaultDirName={autopf}\Smart Hotel System
+DefaultDirName={autopf}\ATITHYA
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 PrivilegesRequired=lowest
@@ -17,7 +17,7 @@ PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\..\dist\installer
-OutputBaseFilename=Smart-Hotel-System-Setup
+OutputBaseFilename=ATITHYA-Setup
 SetupIconFile=..\..\desktop\assets\app_icon.ico
 Compression=lzma2
 SolidCompression=yes
@@ -30,7 +30,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "..\..\dist\Smart Hotel System\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\dist\ATITHYA\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

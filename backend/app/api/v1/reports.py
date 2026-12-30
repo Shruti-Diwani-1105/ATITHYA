@@ -4,7 +4,6 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from backend.app.database.session import get_db
 from backend.app.models.billing import Invoice, Payment
-from backend.app.models.hotel import Room, RoomBooking
 from backend.app.models.staff_expense import Expense
 from backend.app.api.deps import RequireRoles
 
@@ -42,7 +41,7 @@ def get_sales_report(
             "invoice_number": inv.invoice_number,
             "date": inv.created_at.strftime("%Y-%m-%d %H:%M"),
             "customer_name": inv.customer.name if inv.customer else "Guest",
-            "type": "Hotel Folio" if inv.room_booking_id else "Restaurant",
+            "type": "Restaurant",
             "subtotal_paise": inv.subtotal_paise,
             "tax_paise": inv.tax_paise,
             "total_paise": inv.total_paise,

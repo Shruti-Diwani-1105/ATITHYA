@@ -3,7 +3,7 @@ from typing import List, Optional
 from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
-    PROJECT_NAME: str = "Smart Hotel & Restaurant System"
+    PROJECT_NAME: str = "ATITHYA"
     API_V1_STR: str = "/api/v1"
     SECRET_KEY: str = os.getenv("SECRET_KEY", "smart-hotel-restaurant-jwt-production-secret-key-32bytes-min")
     ALGORITHM: str = "HS256"
@@ -29,13 +29,18 @@ class Settings(BaseSettings):
     BUSINESS_GSTIN: str = "07AAAAA0000A1Z5"
     CURRENCY_CODE: str = "INR"
     CURRENCY_SYMBOL: str = "₹"
+    UPI_ID: str = os.getenv("UPI_ID", "hotelthewhitepalace@upi")
+    UPI_PAYEE_NAME: str = os.getenv("UPI_PAYEE_NAME", "HOTEL THE WHITE PALACE")
+    LICENSE_EXPIRY_DATE: str = os.getenv("LICENSE_EXPIRY_DATE", "2027-03-31")
+    VENDOR_EMAIL: str = os.getenv("VENDOR_EMAIL", "diwanishruti05@gmail.com")
+    VENDOR_PASSWORD: str = os.getenv("VENDOR_PASSWORD", "shruti11011")
 
     # Password Reset / Optional SMTP Configuration
-    SMTP_HOST: Optional[str] = None
-    SMTP_PORT: int = 587
-    SMTP_USER: Optional[str] = None
-    SMTP_PASSWORD: Optional[str] = None
-    SMTP_FROM_EMAIL: Optional[str] = None
+    SMTP_HOST: Optional[str] = os.getenv("SMTP_HOST", "smtp.gmail.com")
+    SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))
+    SMTP_USER: Optional[str] = os.getenv("SMTP_USER", "smarthotelsystem2026@gmail.com")
+    SMTP_PASSWORD: Optional[str] = os.getenv("SMTP_PASSWORD", "atnh oxmq pjfy qema")
+    SMTP_FROM_EMAIL: Optional[str] = os.getenv("SMTP_FROM_EMAIL", "smarthotelsystem2026@gmail.com")
     SMTP_USE_TLS: bool = True
     PASSWORD_RESET_EXPIRE_MINUTES: int = 15
 
@@ -43,6 +48,13 @@ class Settings(BaseSettings):
     RESTAURANT_CGST_RATE: float = 2.5
     RESTAURANT_SGST_RATE: float = 2.5
     HOTEL_ROOM_GST_RATE: float = 5.0  # 2.5% CGST + 2.5% SGST
+
+    # PDF Menu Import Settings
+    MENU_IMPORT_UPLOAD_DIR: str = os.getenv("MENU_IMPORT_UPLOAD_DIR", "uploads/menu_imports")
+    MENU_IMPORT_MAX_FILE_SIZE_MB: int = int(os.getenv("MENU_IMPORT_MAX_FILE_SIZE_MB", "25"))
+    MENU_IMPORT_RETENTION_DAYS: int = int(os.getenv("MENU_IMPORT_RETENTION_DAYS", "30"))
+    MENU_IMPORT_OCR_LANGUAGES: str = os.getenv("MENU_IMPORT_OCR_LANGUAGES", "eng")
+    TESSERACT_CMD: Optional[str] = os.getenv("TESSERACT_CMD", None)
 
     class Config:
         case_sensitive = True

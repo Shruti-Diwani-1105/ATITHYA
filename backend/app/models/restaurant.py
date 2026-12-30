@@ -11,6 +11,7 @@ class Table(Base, BaseModelMixin):
     category = Column(String(50), default="indoor", nullable=False)  # indoor, outdoor, rooftop, vip
     status = Column(String(30), default="available", nullable=False)  # available, occupied, reserved, waiting_bill
     assigned_waiter_id = Column(String(36), ForeignKey("users.id"), nullable=True)
+    occupied_since = Column(DateTime, nullable=True)
 
     orders = relationship("Order", back_populates="table")
 
@@ -57,9 +58,8 @@ class Order(Base, BaseModelMixin):
     __tablename__ = "orders"
 
     order_number = Column(String(30), unique=True, nullable=False, index=True)
-    order_type = Column(String(30), nullable=False)  # dine_in, takeaway, room_service, online
+    order_type = Column(String(30), nullable=False)  # dine_in, takeaway, online
     table_id = Column(String(36), ForeignKey("tables.id"), nullable=True)
-    room_booking_id = Column(String(36), ForeignKey("room_bookings.id"), nullable=True, index=True)
     waiter_id = Column(String(36), ForeignKey("users.id"), nullable=False)
     customer_id = Column(String(36), ForeignKey("customers.id"), nullable=True)
     
@@ -76,7 +76,6 @@ class Order(Base, BaseModelMixin):
     total_paise = Column(BigInteger, default=0, nullable=False)
 
     table = relationship("Table", back_populates="orders")
-    room_booking = relationship("RoomBooking", back_populates="orders")
     waiter = relationship("User", foreign_keys=[waiter_id], back_populates="orders_taken")
     bill_requested_by = relationship("User", foreign_keys=[bill_requested_by_id])
     customer = relationship("Customer", back_populates="orders")
@@ -86,7 +85,7 @@ class OrderItem(Base, BaseModelMixin):
     __tablename__ = "order_items"
 
     order_id = Column(String(36), ForeignKey("orders.id"), nullable=False, index=True)
-    menu_item_id = Column(String(36), ForeignKey("menu_items.id"), nullable=False)
+    menu_item_id = Column(String(36), ForeignKey("menu_items.id", ondelete="SET NULL"), nullable=True)
     menu_variant_id = Column(String(36), ForeignKey("menu_variants.id"), nullable=True)
     
     quantity = Column(Integer, default=1, nullable=False)

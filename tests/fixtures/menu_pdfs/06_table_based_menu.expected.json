@@ -1,0 +1,48 @@
+{
+  "categories": [
+    {
+      "name": "Chinese Starters",
+      "items": [
+        {
+          "name": "Veg Crispy",
+          "variants": [
+            {
+              "variant_name": "Half",
+              "price": 150.0
+            },
+            {
+              "variant_name": "Full",
+              "price": 240.0
+            }
+          ]
+        },
+        {
+          "name": "Paneer Chilli",
+          "variants": [
+            {
+              "variant_name": "Half",
+              "price": 170.0
+            },
+            {
+              "variant_name": "Full",
+              "price": 270.0
+            }
+          ]
+        },
+        {
+          "name": "Chicken Lollipop",
+          "variants": [
+            {
+              "variant_name": "Half",
+              "price": 190.0
+            },
+            {
+              "variant_name": "Full",
+              "price": 310.0
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

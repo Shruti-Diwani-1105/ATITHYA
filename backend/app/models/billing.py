@@ -17,7 +17,6 @@ class Invoice(Base, BaseModelMixin):
 
     invoice_number = Column(String(30), unique=True, nullable=False, index=True)
     customer_id = Column(String(36), ForeignKey("customers.id"), nullable=False)
-    room_booking_id = Column(String(36), ForeignKey("room_bookings.id"), nullable=True, index=True)
     order_id = Column(String(36), ForeignKey("orders.id"), nullable=True, index=True)
 
     subtotal_paise = Column(BigInteger, default=0, nullable=False)
@@ -39,7 +38,6 @@ class Invoice(Base, BaseModelMixin):
     created_by_user_id = Column(String(36), ForeignKey("users.id"), nullable=False)
 
     customer = relationship("Customer", back_populates="invoices")
-    room_booking = relationship("RoomBooking", back_populates="invoices")
     created_by = relationship("User", foreign_keys=[created_by_user_id], back_populates="invoices_created")
     items = relationship("InvoiceItem", back_populates="invoice", cascade="all, delete-orphan")
     payments = relationship("Payment", back_populates="invoice")

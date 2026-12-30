@@ -1,5 +1,5 @@
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 class IngredientBase(BaseModel):
     name: str
@@ -10,6 +10,13 @@ class IngredientBase(BaseModel):
 
 class IngredientCreate(IngredientBase):
     pass
+
+class IngredientUpdate(BaseModel):
+    name: Optional[str] = None
+    unit: Optional[str] = None
+    current_stock_quantity: Optional[float] = Field(default=None, ge=0)
+    reorder_level: Optional[float] = Field(default=None, ge=0)
+    cost_per_unit_paise: Optional[int] = Field(default=None, ge=0)
 
 class IngredientResponse(IngredientBase):
     id: str

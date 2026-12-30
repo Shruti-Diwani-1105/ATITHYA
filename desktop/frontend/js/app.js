@@ -29,6 +29,7 @@ const App = {
       this.setupSocketListeners();
       this.navigate(this.activeModule);
       this.refreshBillRequestsBadge();
+      this.checkLicenseBanner();
       // Silently sync profile in background; keep session alive across offline restarts until logout
       ApiClient.getProfile()
         .then((profile) => {
@@ -51,7 +52,7 @@ const App = {
 
   setupSocketListeners() {
     socketClient.on("ORDER_CREATED", (data) => {
-      if (this.isReceptionist() || this.isCashier()) return;
+      if (this.isCashier()) return;
       this.showToast(`New Order #${data.order_number} received! (${data.table_number || data.room_number || "Takeaway"})`, "info");
       if (this.activeModule === "orders" || this.activeModule === "tables") {
         this.navigate(this.activeModule);
@@ -59,7 +60,6 @@ const App = {
     });
 
     socketClient.on("BILL_REQUESTED", (data) => {
-      if (this.isReceptionist()) return;
       const destLabel = data.table_number
         ? `Table ${data.table_number}`
         : (data.room_number ? `Room ${data.room_number}` : (data.order_number || "Order"));
@@ -76,22 +76,19 @@ const App = {
     });
 
     socketClient.on("INVOICE_GENERATED", () => {
-      if (!this.isReceptionist()) {
-        this.refreshBillRequestsBadge();
-      }
-      if (["billing", "room-bills", "tables", "orders", "rooms", "room-bookings", "room-status"].includes(this.activeModule)) {
+      this.refreshBillRequestsBadge();
+      if (["dashboard", "billing", "tables", "orders"].includes(this.activeModule)) {
         this.navigate(this.activeModule);
       }
     });
 
     socketClient.on("PAYMENT_RECORDED", () => {
-      if (["billing", "room-bills", "reports"].includes(this.activeModule)) {
+      if (["dashboard", "billing", "reports"].includes(this.activeModule)) {
         this.navigate(this.activeModule);
       }
     });
 
     socketClient.on("ORDER_STATUS_CHANGED", () => {
-      if (this.isReceptionist()) return;
       this.refreshBillRequestsBadge();
       if (this.activeModule === "billing" || this.activeModule === "tables" || this.activeModule === "orders") {
         this.navigate(this.activeModule);
@@ -99,7 +96,7 @@ const App = {
     });
 
     socketClient.on("DISH_READY", (data) => {
-      if (this.isReceptionist() || this.isCashier()) return;
+      if (this.isCashier()) return;
       const dest = data.table_number ? `Table ${data.table_number}` : (data.room_number ? `Room ${data.room_number}` : "Takeaway");
       const dish = data.food_item_name ? `${data.food_item_name} (x${data.quantity || 1})` : `Order #${data.order_number}`;
       this.showToast(`Dish is ready: ${dish} for ${dest}!`, "success");
@@ -109,14 +106,14 @@ const App = {
     });
 
     socketClient.on("KITCHEN_ITEM_UPDATED", () => {
-      if (this.isReceptionist() || this.isCashier()) return;
+      if (this.isCashier()) return;
       if (this.activeModule === "orders") {
         this.navigate("orders");
       }
     });
 
     socketClient.on("ORDER_READY", (data) => {
-      if (this.isReceptionist() || this.isCashier()) return;
+      if (this.isCashier()) return;
       const dish = data.food_item_name ? `${data.food_item_name} — ` : "";
       this.showToast(`Dish is ready! ${dish}Order #${data.order_number} is READY for serving!`, "success");
       if (this.activeModule === "orders") {
@@ -126,7 +123,7 @@ const App = {
   },
 
   async refreshBillRequestsBadge() {
-    if (!this.currentUser?.user_id || this.isReceptionist() || typeof ApiClient.getBillRequests !== "function") {
+    if (!this.currentUser?.user_id || typeof ApiClient.getBillRequests !== "function") {
       return;
     }
     try {
@@ -292,13 +289,7 @@ const App = {
   },
 
   getBrandLogoSvg() {
-    return `
-      <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
-        <rect x="13" y="6.5" width="6" height="3" rx="1.5" fill="#172B4D"/>
-        <path d="M6 20.5C6 14.977 10.477 10.5 16 10.5C21.523 10.5 26 14.977 26 20.5H6Z" fill="#172B4D"/>
-        <rect x="4" y="22.5" width="24" height="3" rx="1.5" fill="#D6A85F"/>
-      </svg>
-    `;
+    return `<img src="/assets/logo.png" alt="ATITHYA Logo" class="brand-logo-img" />`;
   },
 
   renderAuthHeader(title, subtitle) {
@@ -390,6 +381,10 @@ const App = {
 
       try {
         const res = await ApiClient.login(u, p);
+        if (res && res.vendor_otp_required) {
+          this.renderVendorOtpStep(u, res);
+          return;
+        }
         ApiClient.setSession(res);
         window.location.hash = "";
         window.location.reload();
@@ -646,8 +641,7 @@ const App = {
               <div class="form-group">
                 <label class="form-label" for="reg-role">Staff Role</label>
                 <select id="reg-role" class="form-control" required>
-                  <option value="receptionist" selected>Receptionist</option>
-                  <option value="cashier">Cashier</option>
+                  <option value="cashier" selected>Cashier</option>
                   <option value="waiter">Waiter</option>
                   <option value="chef">Chef</option>
                 </select>
@@ -774,24 +768,16 @@ const App = {
     return this.getUserRole() === "admin";
   },
 
-  isReceptionist() {
-    return this.getUserRole() === "receptionist";
-  },
-
   isCashier() {
     return this.getUserRole() === "cashier";
   },
 
   getDefaultModule() {
-    if (this.isReceptionist()) return "rooms";
     if (this.isCashier()) return "billing";
     return "dashboard";
   },
 
   getNavItems() {
-    const roomsIcon = `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7v11"/><path d="M21 18V9a2 2 0 0 0-2-2H5"/><path d="M3 14h18"/><path d="M7 10v-1a2 2 0 0 1 4 0v1"/></svg>`;
-    const bookingsIcon = `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`;
-    const roomStatusIcon = `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`;
     const roomBillsIcon = `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>`;
     const cashierNavItems = [
       {
@@ -813,15 +799,6 @@ const App = {
         icon: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>`
       }
     ];
-
-    if (this.isReceptionist()) {
-      return [
-        { id: "rooms", label: "Hotel Rooms", title: "Hotel Room Directory & Front Desk Matrix", icon: roomsIcon },
-        { id: "room-bookings", label: "Room Bookings", title: "Active Room Bookings & Guest Stays", icon: bookingsIcon },
-        { id: "room-status", label: "Room Status", title: "Housekeeping, Room Status & Tariffs", icon: roomStatusIcon },
-        { id: "room-bills", label: "Room Bills", title: "Hotel Room Folios & Saved Room Bills", icon: roomBillsIcon }
-      ];
-    }
 
     if (this.isCashier()) {
       return cashierNavItems;
@@ -846,7 +823,6 @@ const App = {
         title: "Restaurant Floor Plan & Table Occupancy",
         icon: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/><path d="M10 4v16"/></svg>`
       },
-      { id: "rooms", label: "Hotel Rooms", title: "Hotel Room Directory & Front Desk Matrix", icon: roomsIcon },
       {
         id: "menu",
         label: "Food Menu",
@@ -854,12 +830,32 @@ const App = {
         icon: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/><path d="M8 7h8"/><path d="M8 11h6"/></svg>`
       },
       ...cashierNavItems,
-      ...(this.isAdmin() ? [{
-        id: "users-customers",
-        label: "Users &amp; Customers",
-        title: "Staff Users & Guest Customers Directory",
-        icon: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`
-      }] : [])
+      ...(this.isAdmin() ? [
+        {
+          id: "users-customers",
+          label: "Users &amp; Customers",
+          title: "Staff Users & Guest Customers Directory",
+          icon: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`
+        },
+        {
+          id: "database-config",
+          label: "Database Config",
+          title: "PostgreSQL Database Configuration",
+          icon: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>`
+        },
+        {
+          id: "data-backups",
+          label: "Data Backups",
+          title: "Automated Daily Data Backups",
+          icon: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`
+        },
+        {
+          id: "admin-credentials",
+          label: "Admin Account",
+          title: "Admin Username & Password",
+          icon: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>`
+        }
+      ] : [])
     ];
   },
 
@@ -875,7 +871,7 @@ const App = {
     const initials = this.escapeHtml(this.getUserInitials(fullName));
     const navItems = this.getNavItems();
     const initialModule = this.isModuleAllowed(this.activeModule) ? this.activeModule : this.getDefaultModule();
-    const initialTitle = navItems.find((item) => item.id === initialModule)?.title || "Smart Hotel System";
+    const initialTitle = navItems.find((item) => item.id === initialModule)?.title || "ATITHYA";
     root.innerHTML = `
       <div id="app-container">
         <!-- Sidebar -->
@@ -883,12 +879,12 @@ const App = {
           <div class="brand-section">
             <div class="brand-icon" aria-hidden="true">${this.getBrandLogoSvg()}</div>
             <div>
-              <div class="brand-title">Smart Hotel System</div>
-              <div class="brand-subtitle">${this.isReceptionist() ? "Front Desk & Rooms" : (this.isCashier() ? "Billing & Accounts" : "Hotel & Restaurant")}</div>
+              <div class="brand-title">ATITHYA</div>
+              <div class="brand-subtitle">${this.isCashier() ? "Billing & Accounts" : "Restaurant Management"}</div>
             </div>
           </div>
           <nav class="nav-menu">
-            ${this.isReceptionist() ? `<div class="nav-divider">Room Management</div>` : (this.isCashier() ? `<div class="nav-divider">Cashier Desk</div>` : "")}
+            ${this.isCashier() ? `<div class="nav-divider">Cashier Desk</div>` : ""}
             ${navItems.map((item) => `
               <div class="nav-item ${item.id === initialModule ? "active" : ""}" onclick="App.navigate('${item.id}')" id="nav-${item.id}">
                 ${item.icon}
@@ -932,6 +928,7 @@ const App = {
               </button>
             </div>
           </header>
+          <div id="license-alert-banner"></div>
           <div id="cashier-alert-banner"></div>
           <section class="view-content" id="view-content">
             <!-- Dynamic module content injected here -->
@@ -959,7 +956,7 @@ const App = {
 
     const pageTitle = document.getElementById("page-title");
     const matchedNav = this.getNavItems().find((item) => item.id === module);
-    if (pageTitle) pageTitle.innerText = matchedNav?.title || "Smart Hotel System";
+    if (pageTitle) pageTitle.innerText = matchedNav?.title || "ATITHYA";
     if (module === "billing") {
       const bannerHost = document.getElementById("cashier-alert-banner");
       if (bannerHost) bannerHost.innerHTML = "";
@@ -969,15 +966,14 @@ const App = {
       case "dashboard": this.renderDashboardView(); break;
       case "orders": this.renderOrdersView(); break;
       case "tables": this.renderTablesView(); break;
-      case "rooms": this.renderRoomsView(); break;
-      case "room-bookings": this.renderRoomBookingsView(); break;
-      case "room-status": this.renderRoomStatusView(); break;
-      case "room-bills": this.renderRoomBillsView(); break;
       case "menu": this.renderMenuView(); break;
       case "billing": this.renderBillingView(); break;
       case "inventory": this.renderInventoryView(); break;
       case "reports": this.renderReportsView(); break;
       case "users-customers": this.renderUsersCustomersView(); break;
+      case "database-config": this.renderDatabaseConfigView(); break;
+      case "data-backups": this.renderDataBackupsView(); break;
+      case "admin-credentials": this.renderAdminCredentialsView(); break;
     }
   },
 
@@ -996,7 +992,9 @@ const App = {
       const charts = await ApiClient.getDashboardCharts();
       const dailyPoints = charts.daily_revenue_7_days || [];
       const maxDailyRevenue = Math.max(...dailyPoints.map((pt) => Number(pt.value || 0)), 1);
-      const paymentPoints = charts.payment_methods_breakdown || [];
+      const paymentPoints = (charts.payment_methods_breakdown || []).filter(
+        (pt) => String(pt.label || "").trim().toLowerCase().replace(/_/g, " ") !== "bank transfer"
+      );
       const totalPaymentValue = paymentPoints.reduce((sum, pt) => sum + Number(pt.value || 0), 0);
 
       container.innerHTML = `
@@ -1059,7 +1057,7 @@ const App = {
                 : paymentPoints.map((pt) => {
                     const val = Number(pt.value || 0);
                     const pct = totalPaymentValue > 0 ? Math.round((val / totalPaymentValue) * 100) : 0;
-                    const barWidth = totalPaymentValue > 0 ? Math.max(4, (val / totalPaymentValue) * 100) : 0;
+                    const barWidth = (val > 0 && totalPaymentValue > 0) ? Math.max(4, (val / totalPaymentValue) * 100) : 0;
                     return `
                       <div class="payment-channel-row">
                         <div class="payment-channel-header">
@@ -1176,7 +1174,28 @@ const App = {
   },
 
   // 3. TABLE MANAGEMENT MODULE
+  formatTableElapsedTime(occupiedSince) {
+    if (!occupiedSince) return "1 min";
+    const startMs = new Date(occupiedSince).getTime();
+    if (Number.isNaN(startMs)) return "1 min";
+    const elapsedMins = Math.max(1, Math.floor((Date.now() - startMs) / 60000) + 1);
+    return `${elapsedMins} min`;
+  },
+
+  refreshTableElapsedTimers() {
+    document.querySelectorAll(".table-elapsed-badge[data-occupied-start-ms]").forEach((el) => {
+      const startMs = Number(el.getAttribute("data-occupied-start-ms"));
+      if (!Number.isNaN(startMs) && startMs > 0) {
+        el.textContent = `⏱ ${this.formatTableElapsedTime(startMs)}`;
+      }
+    });
+  },
+
   async renderTablesView() {
+    if (this._tableTimerInterval) {
+      clearInterval(this._tableTimerInterval);
+      this._tableTimerInterval = null;
+    }
     const container = document.getElementById("view-content");
     container.innerHTML = `<div style="text-align:center; padding:40px;">Loading floor plan...</div>`;
 
@@ -1198,29 +1217,56 @@ const App = {
           </div>
           <div style="padding:20px;">
             <div class="floor-grid">
-              ${tables.map((t) => `
+              ${tables.map((t) => {
+                const isBusy = t.status === "occupied" || t.status === "waiting_bill";
+                const startMs = isBusy
+                  ? (typeof t.occupied_seconds === "number"
+                      ? Date.now() - Math.max(0, t.occupied_seconds) * 1000
+                      : (t.occupied_since ? new Date(t.occupied_since).getTime() : null))
+                  : null;
+                const elapsedLabel = startMs ? this.formatTableElapsedTime(startMs) : "";
+                return `
                 <div class="grid-card ${t.status}" onclick="App.onTableClick('${t.id}', '${t.status}', '${t.active_order_id || ''}')">
-                  <div style="display:flex; justify-content:space-between; align-items:center;">
-                    <b style="font-size:16px;">${this.escapeHtml(t.table_number)}</b>
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                    <b style="font-size:16px; white-space:nowrap;">${this.escapeHtml(t.table_number)}</b>
                     <span class="badge badge-neutral">${this.escapeHtml(t.category)}</span>
                   </div>
-                  <div style="font-size:12px; color:var(--text-muted);">Capacity: ${t.seating_capacity} Guests</div>
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:12px; color:var(--text-muted);">
+                    <span>Capacity: ${t.seating_capacity} Guests</span>
+                    ${elapsedLabel ? `<span class="badge badge-warning table-elapsed-badge" data-occupied-start-ms="${startMs}" style="text-transform:none; white-space:nowrap; font-variant-numeric:tabular-nums;">⏱ ${elapsedLabel}</span>` : ""}
+                  </div>
                   <div style="margin-top:auto; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; font-weight:600;">
                     <span>
                       ${t.status === 'occupied' ? `<span style="color:var(--danger);">Occupied: ${this.formatPaise(t.running_total_paise)}</span>` : 
                         (t.status === 'waiting_bill' ? `<span style="color:var(--warning);">Waiting Bill: ${this.formatPaise(t.running_total_paise)}</span>` : 
                         `<span style="color:var(--success);">Available</span>`)}
                     </span>
-                    ${isAdmin && t.status === 'available' ? `
-                      <button type="button" class="btn btn-danger-outline btn-sm" style="padding:3px 8px; font-size:11px;" onclick="event.stopPropagation(); App.confirmRemoveTable('${this.escapeHtml(t.id)}', '${this.escapeHtml(t.table_number)}')">Remove</button>
+                    ${isAdmin ? `
+                      <div style="display:flex; align-items:center; gap:6px;">
+                        <button type="button" class="btn btn-outline btn-sm" style="padding:3px 8px; font-size:11px;" onclick="event.stopPropagation(); App.showEditTableCapacityModal('${this.escapeHtml(t.id)}', '${this.escapeHtml(t.table_number)}', ${Number(t.seating_capacity || 4)})">Edit</button>
+                        ${t.status === 'available' ? `
+                          <button type="button" class="btn btn-danger-outline btn-sm" style="padding:3px 8px; font-size:11px;" onclick="event.stopPropagation(); App.confirmRemoveTable('${this.escapeHtml(t.id)}', '${this.escapeHtml(t.table_number)}')">Remove</button>
+                        ` : ""}
+                      </div>
                     ` : ""}
                   </div>
                 </div>
-              `).join("")}
+              `;
+              }).join("")}
             </div>
           </div>
         </div>
       `;
+      if (tables.some((t) => (t.status === "occupied" || t.status === "waiting_bill") && t.occupied_since)) {
+        this._tableTimerInterval = setInterval(() => {
+          if (this.activeModule !== "tables") {
+            clearInterval(this._tableTimerInterval);
+            this._tableTimerInterval = null;
+            return;
+          }
+          this.refreshTableElapsedTimers();
+        }, 5000);
+      }
     } catch (err) {
       container.innerHTML = `<div style="color:var(--danger);">Error: ${err.message}</div>`;
     }
@@ -1262,6 +1308,54 @@ const App = {
       } finally {
         btn.disabled = false;
         btn.textContent = confirmLabel;
+      }
+    });
+  },
+
+  showEditTableCapacityModal(tableId, tableNumber, currentCapacity) {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can edit table capacity.", "warning");
+      return;
+    }
+
+    const modal = document.getElementById("main-modal");
+    const container = document.getElementById("modal-container");
+    modal.style.display = "flex";
+
+    container.innerHTML = `
+      <div class="modal-header">
+        <b>Edit Table Capacity (${this.escapeHtml(tableNumber)})</b>
+        <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+      </div>
+      <form id="edit-table-capacity-form">
+        <div class="modal-body">
+          <div class="form-group">
+            <label class="form-label" for="edit-table-capacity">Seating Capacity (Guests) *</label>
+            <input type="number" id="edit-table-capacity" class="form-control" required min="1" max="30" value="${Number(currentCapacity) || 4}" />
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="App.closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Capacity</button>
+        </div>
+      </form>
+    `;
+
+    document.getElementById("edit-table-capacity-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const seatingCapacity = parseInt(document.getElementById("edit-table-capacity").value, 10);
+      if (!Number.isFinite(seatingCapacity) || seatingCapacity < 1 || seatingCapacity > 30) {
+        this.showToast("Seating capacity must be between 1 and 30.", "warning");
+        return;
+      }
+
+      try {
+        await ApiClient.updateTableCapacity(tableId, seatingCapacity);
+        this.closeModal();
+        this.showToast(`Table '${tableNumber}' capacity updated to ${seatingCapacity} guests`, "success");
+        this.renderTablesView();
+      } catch (err) {
+        this.showToast(err.message || "Failed to update table capacity", "danger");
       }
     });
   },
@@ -1397,10 +1491,11 @@ const App = {
     container.innerHTML = `<div style="text-align:center; padding:40px;">Loading room matrix...</div>`;
 
     try {
-      const [rooms, categories, activeBookings] = await Promise.all([
+      const [rooms, categories, activeBookings, floorRecords] = await Promise.all([
         ApiClient.getRooms(),
         ApiClient.getRoomCategories(),
-        ApiClient.getActiveBookings()
+        ApiClient.getActiveBookings(),
+        typeof ApiClient.getFloors === "function" ? ApiClient.getFloors() : Promise.resolve([])
       ]);
 
       const bookingByRoomId = {};
@@ -1408,10 +1503,17 @@ const App = {
         if (b.room?.id) bookingByRoomId[b.room.id] = b;
       });
 
+      const floorNumbers = Array.isArray(floorRecords) && floorRecords.length > 0
+        ? floorRecords.map((f) => f.floor_number)
+        : [...new Set(rooms.map((r) => r.floor))];
+      const floors = [...new Set([...floorNumbers, ...rooms.map((r) => r.floor)])].sort((a, b) => a - b);
+
       const prev = this._roomState || {};
       this._roomState = {
         rooms,
         categories,
+        floors,
+        floorRecords: Array.isArray(floorRecords) ? floorRecords : [],
         activeBookings,
         bookingByRoomId,
         search: prev.search || "",
@@ -1419,8 +1521,6 @@ const App = {
         statusFilter: prev.statusFilter || "",
         categoryFilter: prev.categoryFilter || ""
       };
-
-      const floors = [...new Set(rooms.map((r) => r.floor))].sort((a, b) => a - b);
       const availableCount = rooms.filter((r) => r.status === "available").length;
       const occupiedCount = rooms.filter((r) => r.status === "occupied").length;
       const housekeepingCount = rooms.filter((r) => r.status === "cleaning" || r.status === "maintenance").length;
@@ -1458,6 +1558,8 @@ const App = {
               </div>
             </div>
             <div style="display:flex; gap:8px; align-items:center;">
+              ${this.isAdmin() ? `<button type="button" class="btn btn-outline" onclick="App.showFloorsModal()">Floors</button>` : ""}
+              ${this.isAdmin() ? `<button type="button" class="btn btn-outline" onclick="App.showRoomCategoriesModal()">Room Categories</button>` : ""}
               ${this.isAdmin() ? `<button type="button" class="btn btn-outline" onclick="App.showAddRoomModal()">+ Add Room</button>` : ""}
               <button class="btn btn-primary" onclick="App.showCheckInModal()">+ Check-in Guest</button>
             </div>
@@ -1515,6 +1617,287 @@ const App = {
     }
   },
 
+  async showFloorsModal() {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can manage floors.", "warning");
+      return;
+    }
+
+    const modal = document.getElementById("main-modal");
+    const container = document.getElementById("modal-container");
+    modal.style.display = "flex";
+    container.innerHTML = `<div style="padding:36px; text-align:center;">Loading floors...</div>`;
+
+    const renderContent = async () => {
+      try {
+        const floors = await ApiClient.getFloors();
+        if (this._roomState) {
+          this._roomState.floorRecords = floors;
+          this._roomState.floors = floors.map((f) => f.floor_number);
+        }
+        container.innerHTML = `
+          <div class="modal-header">
+            <b>Manage Hotel Floors</b>
+            <button style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+          </div>
+          <div class="modal-body">
+            <h4 style="font-size:13px; margin:0 0 10px 0; color:var(--primary);">Existing Floors (${floors.length})</h4>
+            <div style="max-height:220px; overflow-y:auto; border:1px solid #E2E8F0; border-radius:8px; margin-bottom:18px;">
+              ${floors.length === 0 ? `
+                <div style="padding:16px; text-align:center; color:var(--text-muted); font-size:13px;">No floors configured yet.</div>
+              ` : floors.map((f) => `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 12px; border-bottom:1px solid #F1F5F9;">
+                  <div>
+                    <div style="font-weight:700; font-size:13px; color:var(--primary);">
+                      Floor ${f.floor_number}${f.label ? ` <span style="font-weight:500; font-size:12px; color:var(--text-muted);">(${this.escapeHtml(f.label)})</span>` : ""}
+                    </div>
+                    <div style="font-size:12px; color:var(--text-muted);">${f.room_count} room(s)</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm"
+                    style="color:#DC2626; border-color:#FCA5A5;"
+                    data-remove-floor="${f.floor_number}"
+                  >Remove</button>
+                </div>
+              `).join("")}
+            </div>
+
+            <form id="add-floor-form" style="padding:14px; border:1px solid #E2E8F0; border-radius:10px; background:#F8FAFC;">
+              <h4 style="font-size:13px; margin:0 0 12px 0; color:var(--primary);">Add New Floor</h4>
+              <div class="auth-grid-2">
+                <div class="form-group">
+                  <label class="form-label" for="new-floor-number">Floor Number *</label>
+                  <input type="number" id="new-floor-number" class="form-control" min="0" max="200" required placeholder="e.g. 4" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="new-floor-label">Label (Optional)</label>
+                  <input type="text" id="new-floor-label" class="form-control" maxlength="60" placeholder="e.g. Penthouse / 4th Floor" />
+                </div>
+              </div>
+              <div style="display:flex; justify-content:flex-end;">
+                <button type="submit" id="add-floor-submit-btn" class="btn btn-primary">+ Add Floor</button>
+              </div>
+            </form>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-outline" onclick="App.closeModal()">Close</button>
+          </div>
+        `;
+
+        container.querySelectorAll("[data-remove-floor]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const floorNum = btn.getAttribute("data-remove-floor");
+            if (!confirm(`Remove Floor ${floorNum}?`)) return;
+            btn.disabled = true;
+            btn.textContent = "Removing...";
+            try {
+              await ApiClient.deleteFloor(floorNum);
+              this.showToast(`Removed Floor ${floorNum}`, "success");
+              await renderContent();
+              await this.renderRoomsView();
+            } catch (err) {
+              this.showToast(`Failed: ${err.message}`, "danger");
+              btn.disabled = false;
+              btn.textContent = "Remove";
+            }
+          });
+        });
+
+        document.getElementById("add-floor-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const submitBtn = document.getElementById("add-floor-submit-btn");
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Adding...";
+          try {
+            const floorNumber = parseInt(document.getElementById("new-floor-number").value, 10);
+            const label = document.getElementById("new-floor-label").value.trim() || null;
+            await ApiClient.createFloor({ floor_number: floorNumber, label });
+            this.showToast(`Floor ${floorNumber} added!`, "success");
+            await renderContent();
+            await this.renderRoomsView();
+          } catch (err) {
+            this.showToast(`Failed: ${err.message}`, "danger");
+            submitBtn.disabled = false;
+            submitBtn.textContent = "+ Add Floor";
+          }
+        });
+      } catch (err) {
+        container.innerHTML = `<div style="padding:20px; color:var(--danger);">Error: ${this.escapeHtml(err.message)}</div>`;
+      }
+    };
+
+    await renderContent();
+  },
+
+  async showRoomCategoriesModal() {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can manage room categories.", "warning");
+      return;
+    }
+
+    const modal = document.getElementById("main-modal");
+    const container = document.getElementById("modal-container");
+    modal.style.display = "flex";
+    container.innerHTML = `<div style="padding:36px; text-align:center;">Loading room categories...</div>`;
+
+    const renderContent = async () => {
+      try {
+        const categories = await ApiClient.getRoomCategories();
+        if (this._roomState) {
+          this._roomState.categories = categories;
+        }
+        container.innerHTML = `
+          <div class="modal-header">
+            <b>Manage Room Categories</b>
+            <button style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+          </div>
+          <div class="modal-body">
+            <h4 style="font-size:13px; margin:0 0 10px 0; color:var(--primary);">Existing Categories (${categories.length})</h4>
+            <div style="max-height:220px; overflow-y:auto; border:1px solid #E2E8F0; border-radius:8px; margin-bottom:18px;">
+              ${categories.length === 0 ? `
+                <div style="padding:16px; text-align:center; color:var(--text-muted); font-size:13px;">No room categories found.</div>
+              ` : categories.map((c) => `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 12px; border-bottom:1px solid #F1F5F9;">
+                  <div>
+                    <div style="font-weight:700; font-size:13px; color:var(--primary);">
+                      ${this.escapeHtml(c.name)}
+                      <span style="font-weight:500; font-size:11px; color:var(--text-muted); margin-left:6px;">(${this.escapeHtml(c.code)})</span>
+                    </div>
+                    <div style="font-size:12px; color:var(--text-muted);">
+                      ${this.formatPaise(c.base_price_paise)}/night · GST ${Number(c.tax_rate_percent || 0)}% · Max ${c.max_adults || 2}A/${c.max_children || 1}C
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm"
+                    style="color:#DC2626; border-color:#FCA5A5;"
+                    data-remove-cat-id="${this.escapeHtml(c.id)}"
+                    data-remove-cat-name="${this.escapeHtml(c.name)}"
+                  >Remove</button>
+                </div>
+              `).join("")}
+            </div>
+
+            <form id="add-room-category-form" style="padding:14px; border:1px solid #E2E8F0; border-radius:10px; background:#F8FAFC;">
+              <h4 style="font-size:13px; margin:0 0 12px 0; color:var(--primary);">Add New Room Category</h4>
+              <div class="auth-grid-2">
+                <div class="form-group">
+                  <label class="form-label" for="new-cat-name">Category Name *</label>
+                  <input type="text" id="new-cat-name" class="form-control" placeholder="e.g. Super Deluxe" required />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="new-cat-code">Category Code *</label>
+                  <input type="text" id="new-cat-code" class="form-control" placeholder="e.g. SUPER_DELUXE" required />
+                </div>
+              </div>
+              <div class="auth-grid-2">
+                <div class="form-group">
+                  <label class="form-label" for="new-cat-price">Nightly Rate (₹) *</label>
+                  <input type="number" id="new-cat-price" class="form-control" min="0" step="1" placeholder="e.g. 3500" required />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="new-cat-tax">GST Rate (%)</label>
+                  <input type="number" id="new-cat-tax" class="form-control" min="0" max="100" step="0.5" value="5" required />
+                </div>
+              </div>
+              <div class="auth-grid-2">
+                <div class="form-group">
+                  <label class="form-label" for="new-cat-adults">Max Adults</label>
+                  <input type="number" id="new-cat-adults" class="form-control" min="1" max="20" value="2" required />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="new-cat-children">Max Children</label>
+                  <input type="number" id="new-cat-children" class="form-control" min="0" max="20" value="1" required />
+                </div>
+              </div>
+              <div class="form-group" style="margin-bottom:12px;">
+                <label class="form-label" for="new-cat-desc">Description (Optional)</label>
+                <input type="text" id="new-cat-desc" class="form-control" placeholder="Brief description of room category" />
+              </div>
+              <div style="display:flex; justify-content:flex-end;">
+                <button type="submit" id="add-cat-submit-btn" class="btn btn-primary">+ Add Category</button>
+              </div>
+            </form>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-outline" onclick="App.closeModal()">Close</button>
+          </div>
+        `;
+
+        const nameInput = document.getElementById("new-cat-name");
+        const codeInput = document.getElementById("new-cat-code");
+        let codeTouched = false;
+        codeInput.addEventListener("input", () => { codeTouched = true; });
+        nameInput.addEventListener("input", () => {
+          if (!codeTouched) {
+            codeInput.value = nameInput.value
+              .trim()
+              .toUpperCase()
+              .replace(/[^A-Z0-9]+/g, "_")
+              .replace(/^_+|_+$/g, "");
+          }
+        });
+
+        container.querySelectorAll("[data-remove-cat-id]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const catId = btn.getAttribute("data-remove-cat-id");
+            const catName = btn.getAttribute("data-remove-cat-name");
+            if (!confirm(`Remove room category "${catName}"?`)) return;
+            btn.disabled = true;
+            btn.textContent = "Removing...";
+            try {
+              await ApiClient.deleteRoomCategory(catId);
+              this.showToast(`Removed room category "${catName}"`, "success");
+              await renderContent();
+              await this.renderRoomsView();
+            } catch (err) {
+              this.showToast(`Failed: ${err.message}`, "danger");
+              btn.disabled = false;
+              btn.textContent = "Remove";
+            }
+          });
+        });
+
+        document.getElementById("add-room-category-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const submitBtn = document.getElementById("add-cat-submit-btn");
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Adding...";
+          try {
+            const priceRupees = parseFloat(document.getElementById("new-cat-price").value || "0");
+            const taxRate = parseFloat(document.getElementById("new-cat-tax").value || "5");
+            const maxAdults = parseInt(document.getElementById("new-cat-adults").value || "2", 10);
+            const maxChildren = parseInt(document.getElementById("new-cat-children").value || "1", 10);
+            const description = document.getElementById("new-cat-desc").value.trim() || null;
+
+            await ApiClient.createRoomCategory({
+              name: nameInput.value.trim(),
+              code: codeInput.value.trim().toUpperCase(),
+              description,
+              base_price_paise: Math.max(0, Math.round(priceRupees * 100)),
+              tax_rate_percent: Number.isFinite(taxRate) ? taxRate : 5.0,
+              max_adults: Number.isFinite(maxAdults) ? maxAdults : 2,
+              max_children: Number.isFinite(maxChildren) ? maxChildren : 1,
+              facilities: []
+            });
+            this.showToast(`Room category "${nameInput.value.trim()}" added!`, "success");
+            await renderContent();
+            await this.renderRoomsView();
+          } catch (err) {
+            this.showToast(`Failed: ${err.message}`, "danger");
+            submitBtn.disabled = false;
+            submitBtn.textContent = "+ Add Category";
+          }
+        });
+      } catch (err) {
+        container.innerHTML = `<div style="padding:20px; color:var(--danger);">Error: ${this.escapeHtml(err.message)}</div>`;
+      }
+    };
+
+    await renderContent();
+  },
+
   async showAddRoomModal() {
     if (!this.isAdmin()) {
       this.showToast("Only admins can add rooms.", "warning");
@@ -1554,7 +1937,13 @@ const App = {
             </div>
             <div class="form-group">
               <label class="form-label" for="new-room-floor">Floor *</label>
-              <input type="number" id="new-room-floor" class="form-control" required min="0" max="100" value="1" />
+              ${(this._roomState?.floors?.length || 0) > 0 ? `
+                <select id="new-room-floor" class="form-control" required>
+                  ${this._roomState.floors.map((f) => `<option value="${f}">Floor ${f}</option>`).join("")}
+                </select>
+              ` : `
+                <input type="number" id="new-room-floor" class="form-control" required min="0" max="100" value="1" />
+              `}
             </div>
           </div>
           <div class="form-group">
@@ -1605,6 +1994,102 @@ const App = {
     });
   },
 
+  async showEditRoomModal(roomId) {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can edit room category or price.", "warning");
+      return;
+    }
+
+    const room = (this._roomState?.rooms || []).find((r) => r.id === roomId);
+    if (!room) {
+      this.showToast("Room details not found.", "danger");
+      return;
+    }
+
+    let categories = this._roomState?.categories || [];
+    if (!categories.length) {
+      try {
+        categories = await ApiClient.getRoomCategories();
+      } catch (err) {
+        this.showToast(`Failed to load room categories: ${err.message}`, "danger");
+        return;
+      }
+    }
+
+    const currentCat = categories.find((c) => c.id === room.category_id) || categories[0];
+    const initialPrice = currentCat ? (Number(currentCat.base_price_paise || 0) / 100).toFixed(2) : "0.00";
+
+    const modal = document.getElementById("main-modal");
+    const container = document.getElementById("modal-container");
+    modal.style.display = "flex";
+
+    container.innerHTML = `
+      <div class="modal-header">
+        <b>Edit Room ${this.escapeHtml(room.room_number)}</b>
+        <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+      </div>
+      <form id="edit-room-form">
+        <div class="modal-body">
+          <div class="form-group">
+            <label class="form-label" for="edit-room-category">Room Category *</label>
+            <select id="edit-room-category" class="form-control" required>
+              ${categories.map((c) => `
+                <option value="${this.escapeHtml(c.id)}" ${c.id === room.category_id ? "selected" : ""}>
+                  ${this.escapeHtml(c.name)} (${this.formatPaise(c.base_price_paise)}/night)
+                </option>
+              `).join("")}
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="edit-room-price">Per Night Price (₹) *</label>
+            <input type="number" id="edit-room-price" class="form-control" required min="0" step="0.01" value="${initialPrice}" />
+            <small style="color:var(--text-muted); font-size:11px;">Updating the price updates the nightly rate for the selected room category.</small>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="App.closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Changes</button>
+        </div>
+      </form>
+    `;
+
+    const categorySelect = document.getElementById("edit-room-category");
+    const priceInput = document.getElementById("edit-room-price");
+    categorySelect.addEventListener("change", () => {
+      const selected = categories.find((c) => c.id === categorySelect.value);
+      if (selected) {
+        priceInput.value = (Number(selected.base_price_paise || 0) / 100).toFixed(2);
+      }
+    });
+
+    document.getElementById("edit-room-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const newCategoryId = categorySelect.value;
+      const priceRupees = parseFloat(priceInput.value);
+      if (!Number.isFinite(priceRupees) || priceRupees < 0) {
+        this.showToast("Please enter a valid per-night price.", "warning");
+        return;
+      }
+
+      const newPricePaise = Math.round(priceRupees * 100);
+      const selectedCat = categories.find((c) => c.id === newCategoryId);
+
+      try {
+        if (newCategoryId !== room.category_id) {
+          await ApiClient.updateRoom(room.id, { category_id: newCategoryId });
+        }
+        if (selectedCat && newPricePaise !== Number(selectedCat.base_price_paise)) {
+          await ApiClient.updateRoomCategory(newCategoryId, { base_price_paise: newPricePaise });
+        }
+        this.closeModal();
+        this.showToast(`Room ${room.room_number} updated successfully`, "success");
+        this.renderRoomsView();
+      } catch (err) {
+        this.showToast(err.message || "Failed to update room", "danger");
+      }
+    });
+  },
+
   renderRoomMatrixGrid() {
     const wrap = document.getElementById("room-matrix-grid-wrap");
     if (!wrap || !this._roomState) return;
@@ -1651,6 +2136,9 @@ const App = {
                 <div style="display:flex; align-items:center; gap:6px;">
                   ${r.status === "cleaning" || r.status === "maintenance" ? `
                     <button type="button" class="btn btn-primary btn-sm" style="padding:4px 8px; font-size:11px;" onclick="event.stopPropagation(); App.quickMarkRoomAvailable('${this.escapeHtml(r.id)}', '${this.escapeHtml(r.room_number)}')">Mark Available</button>
+                  ` : ""}
+                  ${this.isAdmin() ? `
+                    <button type="button" class="btn btn-outline btn-sm" style="padding:3px 8px; font-size:11px;" onclick="event.stopPropagation(); App.showEditRoomModal('${this.escapeHtml(r.id)}')">Edit</button>
                   ` : ""}
                   ${this.isAdmin() && r.status !== "occupied" && r.status !== "reserved" ? `
                     <button type="button" class="btn btn-danger-outline btn-sm" style="padding:3px 8px; font-size:11px;" onclick="event.stopPropagation(); App.confirmRemoveRoom('${this.escapeHtml(r.id)}', '${this.escapeHtml(r.room_number)}')">Remove</button>
@@ -2015,22 +2503,22 @@ const App = {
     }
 
     try {
-      const [diseases, items, categories, stations] = await Promise.all([
-        ApiClient.getDiseases(),
+      const [items, categories, stations] = await Promise.all([
         ApiClient.getMenuItems(),
         ApiClient.getMenuCategories(),
         ApiClient.getKitchenStations()
       ]);
 
+      const vegItems = items.filter((i) => i.is_veg !== false);
       const prev = this._adminState || {};
-      const selectedStillExists = prev.selectedDiseaseId && diseases.some((d) => d.id === prev.selectedDiseaseId);
       this._adminState = {
-        diseases,
-        items,
+        diseases: [],
+        items: vegItems,
+        totalDishes: items.length,
         categories,
         stations,
-        selectedDiseaseId: selectedStillExists ? prev.selectedDiseaseId : "",
-        diseaseRuleFilter: prev.diseaseRuleFilter || "all",
+        selectedDiseaseId: "",
+        diseaseRuleFilter: "all",
         menuSearch: prev.menuSearch || "",
         menuCategoryFilter: prev.menuCategoryFilter || ""
       };
@@ -2063,27 +2551,24 @@ const App = {
     if (!header || !filterBar || !this._adminState) return;
 
     const isAdmin = this.isAdmin();
-    const selectedDisease = this._adminState.diseases.find((d) => d.id === this._adminState.selectedDiseaseId) || null;
 
     header.innerHTML = `
       <div>
         <span class="card-title">
-          ${selectedDisease
-            ? `Menu Catalog &amp; Price Details — ${this.escapeHtml(selectedDisease.name)}`
-            : `Menu Catalog &amp; Price Details (${this._adminState.items.length} Items)`}
+          Menu Catalog &amp; Price Details &mdash; Total Dishes: ${this._adminState.totalDishes ?? this._adminState.items.length}
         </span>
         <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
-          ${selectedDisease
-            ? `${selectedDisease.avoid_ingredients ? `Avoid: ${this.escapeHtml(selectedDisease.avoid_ingredients)} · ` : ""}${isAdmin ? "Manage dish prices, stock, and suitability" : "Dish prices, stock, and suitability"} for ${this.escapeHtml(selectedDisease.name)}.`
-            : (isAdmin
-              ? "Manage dish prices, categories, kitchen stations, GST rates, stock availability, and disease rules."
-              : "Browse dish prices, categories, stock availability, and dietary disease suitability.")}
+          ${isAdmin
+            ? "Manage dish prices, categories, kitchen stations, GST rates, and stock availability."
+            : "Browse dish prices, categories, and stock availability."}
         </div>
       </div>
       ${isAdmin ? `
         <div class="admin-actions-row">
           <button type="button" class="btn btn-outline btn-sm" onclick="App.showGstSettingsModal()">GST Rate Settings</button>
-          <button type="button" class="btn btn-primary btn-sm" onclick="App.showDiseaseModal()">+ Add New Disease</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="App.showImportMenuPdfModal()">📄 Import Menu PDF</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="App.showManageCategoriesModal()">Manage Categories</button>
+          ${this._adminState.items.length > 0 ? `<button type="button" class="btn btn-danger-outline btn-sm" onclick="App.confirmDeleteAllMenuItems()">Delete All Items</button>` : ""}
           <button type="button" class="btn btn-outline btn-sm" onclick="App.showCategoryModal()">+ Add Category</button>
           <button type="button" class="btn btn-accent btn-sm" onclick="App.showMenuItemModal()">+ Add Menu Item</button>
         </div>
@@ -2107,28 +2592,6 @@ const App = {
           </option>
         `).join("")}
       </select>
-      <select id="admin-menu-disease-filter" class="form-control" style="max-width:230px;">
-        <option value="">Available Diseases (${this._adminState.diseases.length}) — All</option>
-        ${this._adminState.diseases.map((d) => `
-          <option value="${this.escapeHtml(d.id)}" ${this._adminState.selectedDiseaseId === d.id ? "selected" : ""}>
-            ${this.escapeHtml(d.name)} (${(d.menu_rules || []).length})
-          </option>
-        `).join("")}
-      </select>
-      ${selectedDisease ? `
-        <select id="admin-menu-rule-filter" class="form-control" style="max-width:185px;">
-          <option value="all" ${this._adminState.diseaseRuleFilter === "all" ? "selected" : ""}>All Menu Dishes</option>
-          <option value="mapped" ${this._adminState.diseaseRuleFilter === "mapped" ? "selected" : ""}>Mapped Only</option>
-          <option value="recommended" ${this._adminState.diseaseRuleFilter === "recommended" ? "selected" : ""}>Recommended Only</option>
-          <option value="restricted" ${this._adminState.diseaseRuleFilter === "restricted" ? "selected" : ""}>Restricted Only</option>
-        </select>
-        ${isAdmin ? `
-          <div style="display:flex; gap:6px; margin-left:auto;">
-            <button type="button" class="btn btn-outline btn-sm" onclick="App.showDiseaseModal('${selectedDisease.id}')">Edit Disease</button>
-            <button type="button" class="btn btn-danger-outline btn-sm" onclick="App.deleteDisease('${selectedDisease.id}', '${this.escapeHtml(selectedDisease.name).replace(/'/g, "\\'")}')">Delete Disease</button>
-          </div>
-        ` : ""}
-      ` : ""}
     `;
 
     document.getElementById("admin-menu-search").addEventListener("input", (e) => {
@@ -2139,16 +2602,6 @@ const App = {
       this._adminState.menuCategoryFilter = e.target.value;
       this.renderAdminMenuTable();
     });
-    document.getElementById("admin-menu-disease-filter").addEventListener("change", (e) => {
-      this.selectAdminDisease(e.target.value);
-    });
-    const ruleFilterEl = document.getElementById("admin-menu-rule-filter");
-    if (ruleFilterEl) {
-      ruleFilterEl.addEventListener("change", (e) => {
-        this._adminState.diseaseRuleFilter = e.target.value;
-        this.renderAdminMenuTable();
-      });
-    }
 
     this.renderAdminMenuTable();
   },
@@ -2622,6 +3075,258 @@ const App = {
     }
   },
 
+  showImportMenuPdfModal() {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can import menu PDFs.", "warning");
+      return;
+    }
+    const stations = this._adminState?.stations || [];
+    const modal = document.getElementById("main-modal");
+    const container = document.getElementById("modal-container");
+    modal.style.display = "flex";
+    container.style.maxWidth = "";
+    container.style.width = "";
+
+    container.innerHTML = `
+      <div class="modal-header">
+        <b>Import Food Menu from PDF</b>
+        <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+      </div>
+      <form id="import-menu-pdf-form">
+        <div class="modal-body">
+          <p style="margin-top:0; font-size:13px; color:var(--text-muted); line-height:1.5;">
+            Upload a restaurant menu PDF. Categories, dish names, descriptions, prices, and variants will be extracted and added to the menu automatically.
+          </p>
+          <div class="form-group">
+            <label class="form-label" for="menu-pdf-file">Menu PDF File *</label>
+            <input type="file" id="menu-pdf-file" class="form-control" accept=".pdf,application/pdf" required />
+          </div>
+          <div class="auth-grid-2">
+            <div class="form-group">
+              <label class="form-label" for="menu-pdf-gst">Default GST %</label>
+              <input type="number" id="menu-pdf-gst" class="form-control" value="5" min="0" max="28" step="0.5" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="menu-pdf-station">Kitchen Station</label>
+              <select id="menu-pdf-station" class="form-control">
+                <option value="">Auto-detect by category/dish</option>
+                ${stations.map((s) => `<option value="${this.escapeHtml(s.id)}">${this.escapeHtml(s.name)}</option>`).join("")}
+              </select>
+            </div>
+          </div>
+          <div id="menu-pdf-progress-wrap" style="display:none; margin-top:12px;">
+            <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-muted); margin-bottom:6px;">
+              <span id="menu-pdf-progress-label">Uploading PDF...</span>
+              <span id="menu-pdf-progress-pct">0%</span>
+            </div>
+            <div style="height:6px; background:#e2e8f0; border-radius:999px; overflow:hidden;">
+              <div id="menu-pdf-progress-bar" style="height:100%; width:8%; background:var(--primary, #1e3a8a); border-radius:999px; transition:width 0.25s ease;"></div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="App.closeModal()">Cancel</button>
+          <button type="submit" id="import-menu-pdf-btn" class="btn btn-primary">Upload &amp; Import Menu</button>
+        </div>
+      </form>
+    `;
+
+    document.getElementById("import-menu-pdf-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fileInput = document.getElementById("menu-pdf-file");
+      const file = fileInput?.files?.[0];
+      if (!file) {
+        this.showToast("Please select a PDF file.", "warning");
+        return;
+      }
+      const btn = document.getElementById("import-menu-pdf-btn");
+      const progWrap = document.getElementById("menu-pdf-progress-wrap");
+      const progLabel = document.getElementById("menu-pdf-progress-label");
+      const progPct = document.getElementById("menu-pdf-progress-pct");
+      const progBar = document.getElementById("menu-pdf-progress-bar");
+
+      btn.disabled = true;
+      btn.textContent = "Importing...";
+      progWrap.style.display = "block";
+      progLabel.textContent = "Uploading & validating PDF...";
+      progPct.textContent = "5%";
+      progBar.style.width = "5%";
+
+      try {
+        const stationId = document.getElementById("menu-pdf-station").value || null;
+        const gstRate = Number(document.getElementById("menu-pdf-gst").value || 5);
+        const job = await ApiClient.uploadMenuImportPdf(file, {
+          kitchen_station_id: stationId,
+          tax_rate_percent: gstRate
+        });
+
+        let currentJob = job;
+        while (currentJob.processing_status === "pending" || currentJob.processing_status === "processing") {
+          const total = Math.max(1, currentJob.total_pages || 1);
+          const done = currentJob.processed_pages || 0;
+          const pct = Math.max(10, Math.min(90, Math.round((done / total) * 90)));
+          progLabel.textContent = `Processing page ${Math.min(done + 1, total)} of ${total}...`;
+          progPct.textContent = `${pct}%`;
+          progBar.style.width = `${pct}%`;
+          await new Promise((r) => setTimeout(r, 350));
+          currentJob = await ApiClient.getMenuImportJob(job.id);
+        }
+
+        if (currentJob.processing_status === "failed") {
+          throw new Error(currentJob.error_message || "Failed to extract menu from PDF.");
+        }
+
+        progLabel.textContent = "Saving categories & dishes to menu...";
+        progPct.textContent = "95%";
+        progBar.style.width = "95%";
+
+        const res = await ApiClient.approveMenuImportJob(currentJob.id, {
+          approve_all_valid: true,
+          kitchen_station_id: stationId,
+          tax_rate_percent: gstRate
+        });
+
+        progLabel.textContent = "Completed!";
+        progPct.textContent = "100%";
+        progBar.style.width = "100%";
+
+        this.closeModal();
+        this.showToast(res.message || `Imported ${res.items_created} dishes.`, "success");
+        this.renderMenuCatalogWorkspace({ silent: true });
+      } catch (err) {
+        progWrap.style.display = "none";
+        this.showToast(err.message || "Failed to import menu PDF.", "danger");
+        btn.disabled = false;
+        btn.textContent = "Upload & Import Menu";
+      }
+    });
+  },
+
+  confirmDeleteAllMenuItems() {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can delete menu items.", "warning");
+      return;
+    }
+    const count = this._adminState?.items?.length || 0;
+    if (count === 0) return;
+    this.showConfirmRemoveModal({
+      title: "Delete All Menu Items",
+      message: `Are you sure you want to delete all ${count} dish(es) from the menu?`,
+      confirmLabel: "Delete All",
+      onConfirm: async () => {
+        try {
+          const res = await ApiClient.deleteAllMenuItems();
+          this.closeModal();
+          this.showToast(res.message || "Deleted all menu items.", "success");
+          await this.renderMenuCatalogWorkspace({ silent: true });
+        } catch (err) {
+          this.showToast(err.message || "Failed to delete menu items.", "danger");
+        }
+      }
+    });
+  },
+
+  showManageCategoriesModal() {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can manage categories.", "warning");
+      return;
+    }
+    const categories = this._adminState?.categories || [];
+    const items = this._adminState?.items || [];
+    const countByCatId = {};
+    items.forEach((it) => {
+      countByCatId[it.category_id] = (countByCatId[it.category_id] || 0) + 1;
+    });
+    const emptyCats = categories.filter((c) => !countByCatId[c.id]);
+
+    const modal = document.getElementById("main-modal");
+    const container = document.getElementById("modal-container");
+    modal.style.display = "flex";
+
+    container.innerHTML = `
+      <div class="modal-header">
+        <b>Manage Food Categories (${categories.length})</b>
+        <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+      </div>
+      <div class="modal-body" style="max-height:60vh; overflow-y:auto;">
+        ${emptyCats.length > 0 ? `
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; padding:10px 12px; background:#FEF3C7; border-radius:8px; font-size:13px;">
+            <span><b>${emptyCats.length}</b> empty categor${emptyCats.length === 1 ? "y" : "ies"} with 0 dishes</span>
+            <button type="button" id="delete-empty-cats-btn" class="btn btn-danger-outline btn-sm">Delete All Empty</button>
+          </div>
+        ` : ""}
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Category</th>
+                <th>Dishes</th>
+                <th style="text-align:right;">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${categories.length === 0 ? `
+                <tr><td colspan="3" style="text-align:center; color:var(--text-muted); padding:20px;">No categories found.</td></tr>
+              ` : categories.map((c) => {
+                const cnt = countByCatId[c.id] || 0;
+                return `
+                  <tr>
+                    <td><b>${this.escapeHtml(c.name)}</b></td>
+                    <td>${cnt}</td>
+                    <td style="text-align:right;">
+                      <button type="button" class="btn btn-danger-outline btn-sm" onclick="App.deleteCategoryFromManager('${this.escapeHtml(c.id)}', '${this.escapeHtml(c.name)}', ${cnt})">Delete</button>
+                    </td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" onclick="App.closeModal()">Close</button>
+      </div>
+    `;
+
+    const delEmptyBtn = document.getElementById("delete-empty-cats-btn");
+    if (delEmptyBtn) {
+      delEmptyBtn.addEventListener("click", async () => {
+        delEmptyBtn.disabled = true;
+        delEmptyBtn.textContent = "Deleting...";
+        let deleted = 0;
+        for (const c of emptyCats) {
+          try {
+            await ApiClient.deleteMenuCategory(c.id, false);
+            deleted += 1;
+          } catch {
+            // Skip any that cannot be removed
+          }
+        }
+        this.showToast(`Deleted ${deleted} empty categor${deleted === 1 ? "y" : "ies"}.`, "success");
+        await this.renderMenuCatalogWorkspace({ silent: true });
+        this.showManageCategoriesModal();
+      });
+    }
+  },
+
+  async deleteCategoryFromManager(categoryId, categoryName, itemCount) {
+    const force = itemCount > 0;
+    if (force && !confirm(`Category "${categoryName}" has ${itemCount} dish(es). Delete this category and its dishes?`)) {
+      return;
+    }
+    try {
+      const res = await ApiClient.deleteMenuCategory(categoryId, force);
+      this.showToast(res.message || `Deleted category "${categoryName}"`, "success");
+      if (this._adminState?.menuCategoryFilter === categoryId) {
+        this._adminState.menuCategoryFilter = "";
+      }
+      await this.renderMenuCatalogWorkspace({ silent: true });
+      this.showManageCategoriesModal();
+    } catch (err) {
+      this.showToast(err.message || "Failed to delete category", "danger");
+    }
+  },
+
   showCategoryModal() {
     const modal = document.getElementById("main-modal");
     const container = document.getElementById("modal-container");
@@ -2765,64 +3470,28 @@ const App = {
     `;
   },
 
-  async renderRoomBillsView() {
-    const container = document.getElementById("view-content");
-    container.innerHTML = `<div style="text-align:center; padding:40px;">Loading room folios &amp; room bills...</div>`;
-
-    try {
-      const roomBillFilters = this._roomBillFilters || {};
-      const [bookings, storedRoomInvoices] = await Promise.all([
-        ApiClient.getActiveBookings(),
-        typeof ApiClient.getInvoices === "function"
-          ? ApiClient.getInvoices({ ...roomBillFilters, bill_type: "hotel_folio" })
-          : Promise.resolve([])
-      ]);
-      const roomInvoices = Array.isArray(storedRoomInvoices) ? storedRoomInvoices : [];
-
-      container.innerHTML = `
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">Active Hotel Room Folios Pending Checkout (${bookings.length})</span>
-          </div>
-          <div style="padding:20px;">
-            ${this.renderActiveRoomFoliosTableHtml(bookings)}
-          </div>
-        </div>
-
-        ${this.renderSavedInvoicesCardHtml({
-          title: "Saved Room Bills &amp; Invoices History",
-          invoices: roomInvoices,
-          invoiceFilters: roomBillFilters,
-          showTypeFilter: false,
-          targetModule: "room-bills"
-        })}
-      `;
-    } catch (err) {
-      container.innerHTML = `<div style="color:var(--danger);">Error: ${this.escapeHtml(err.message)}</div>`;
-    }
-  },
-
   async renderBillingView() {
     const container = document.getElementById("view-content");
     container.innerHTML = `<div style="text-align:center; padding:40px;">Loading billing overview...</div>`;
 
     try {
-      const isCashierOnly = this.isCashier();
       const invoiceFilters = this._invoiceFilters || {};
-      const effectiveQuery = isCashierOnly
-        ? { ...invoiceFilters, bill_type: "restaurant" }
-        : invoiceFilters;
-      const [bookings, billRequests, orders, storedInvoices] = await Promise.all([
-        isCashierOnly ? Promise.resolve([]) : ApiClient.getActiveBookings(),
+      const effectiveQuery = { ...invoiceFilters, bill_type: "restaurant" };
+      const [billRequests, orders, storedInvoices] = await Promise.all([
         typeof ApiClient.getBillRequests === "function" ? ApiClient.getBillRequests() : Promise.resolve([]),
         ApiClient.getOrders("served"),
         typeof ApiClient.getInvoices === "function" ? ApiClient.getInvoices(effectiveQuery) : Promise.resolve([])
       ]);
-      const transferredBills = (Array.isArray(billRequests) ? billRequests : [])
-        .filter((o) => !isCashierOnly || !o.room_booking_id);
-      const servedOrders = (Array.isArray(orders) ? orders : [])
-        .filter((o) => !o.bill_requested && (!isCashierOnly || !o.room_booking_id));
       const invoices = Array.isArray(storedInvoices) ? storedInvoices : [];
+      const paidOrderIds = new Set(
+        invoices
+          .filter((inv) => inv.order_id && inv.payment_status === "paid")
+          .map((inv) => inv.order_id)
+      );
+      const transferredBills = (Array.isArray(billRequests) ? billRequests : [])
+        .filter((o) => !paidOrderIds.has(o.id));
+      const servedOrders = (Array.isArray(orders) ? orders : [])
+        .filter((o) => !o.bill_requested && !paidOrderIds.has(o.id));
       this._pendingBillRequests = transferredBills;
       this.updateBillingBadgeCount(transferredBills.length);
 
@@ -2885,17 +3554,10 @@ const App = {
 
         <div class="card">
           <div class="card-header">
-            <span class="card-title">${isCashierOnly ? "Active Food Bills to Settle" : "Active Guest Folios &amp; Bills to Settle"}</span>
+            <span class="card-title">Active Food Bills to Settle</span>
           </div>
           <div style="padding:20px;">
-            ${!isCashierOnly ? `
-              <h4 style="font-size:14px; margin-bottom:12px; color:var(--primary);">Active Hotel Room Folios (${bookings.length})</h4>
-              <div style="margin-bottom:24px;">
-                ${this.renderActiveRoomFoliosTableHtml(bookings)}
-              </div>
-            ` : ""}
-
-            <h4 style="font-size:14px; margin-bottom:12px; color:var(--primary);">${isCashierOnly ? `Served Food &amp; Dine-in Orders (${servedOrders.length})` : `Other Served Dine-in Orders (${servedOrders.length})`}</h4>
+            <h4 style="font-size:14px; margin-bottom:12px; color:var(--primary);">Served Food &amp; Dine-in Orders (${servedOrders.length})</h4>
             <div class="table-responsive">
               <table class="data-table">
                 <thead>
@@ -2928,10 +3590,10 @@ const App = {
         </div>
 
         ${this.renderSavedInvoicesCardHtml({
-          title: isCashierOnly ? "Saved Food Bills &amp; Invoices History" : "Saved Bills &amp; Invoices History",
+          title: "Saved Food Bills &amp; Invoices History",
           invoices,
           invoiceFilters,
-          showTypeFilter: !isCashierOnly,
+          showTypeFilter: false,
           targetModule: "billing"
         })}
       `;
@@ -2977,27 +3639,17 @@ const App = {
     }).join("");
   },
 
-  async applyInvoiceFilters(targetModule = "billing") {
+  async applyInvoiceFilters() {
     const search = document.getElementById("billing-invoice-search")?.value?.trim() || "";
     const bill_type = document.getElementById("billing-invoice-type")?.value || "";
     const payment_status = document.getElementById("billing-invoice-status")?.value || "";
-    if (targetModule === "room-bills") {
-      this._roomBillFilters = { search, payment_status };
-      await this.renderRoomBillsView();
-    } else {
-      this._invoiceFilters = { search, bill_type, payment_status };
-      await this.renderBillingView();
-    }
+    this._invoiceFilters = { search, bill_type, payment_status };
+    await this.renderBillingView();
   },
 
-  async resetInvoiceFilters(targetModule = "billing") {
-    if (targetModule === "room-bills") {
-      this._roomBillFilters = {};
-      await this.renderRoomBillsView();
-    } else {
-      this._invoiceFilters = {};
-      await this.renderBillingView();
-    }
+  async resetInvoiceFilters() {
+    this._invoiceFilters = {};
+    await this.renderBillingView();
   },
 
   async showSavedInvoiceModal(invoiceId) {
@@ -3129,7 +3781,6 @@ const App = {
                   <option value="upi">UPI</option>
                   <option value="card_credit">Credit Card</option>
                   <option value="card_debit">Debit Card</option>
-                  <option value="bank_transfer">Bank Transfer</option>
                 </select>
               </div>
               <div class="form-group">
@@ -3141,6 +3792,7 @@ const App = {
               <label class="form-label" for="bal-pay-ref">Transaction Reference (Optional)</label>
               <input type="text" id="bal-pay-ref" class="form-control" placeholder="e.g. UPI/TXN/12345" />
             </div>
+            <div id="bal-upi-qr-box" style="display:none; margin-top:14px;"></div>
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-outline" onclick="App.showSavedInvoiceModal('${this.escapeHtml(inv.id)}')">Back</button>
@@ -3149,15 +3801,27 @@ const App = {
         </form>
       `;
 
+      const upiGuard = this.bindUpiQrPanel({
+        methodSelect: document.getElementById("bal-pay-method"),
+        amountInput: document.getElementById("bal-pay-amount"),
+        containerEl: document.getElementById("bal-upi-qr-box"),
+        submitBtn: document.getElementById("bal-pay-submit"),
+        note: `Invoice ${inv.invoice_number || ""}`.trim()
+      });
+
       document.getElementById("balance-payment-form").addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (!upiGuard.isConfirmed()) {
+          this.showToast("Please confirm the customer has scanned and paid via UPI before recording payment.", "warning");
+          return;
+        }
         const btn = document.getElementById("bal-pay-submit");
         btn.disabled = true;
         btn.textContent = "Recording...";
         try {
           const amountPaise = Math.max(0, Math.round(parseFloat(document.getElementById("bal-pay-amount").value || "0") * 100));
           const method = document.getElementById("bal-pay-method").value;
-          const ref = document.getElementById("bal-pay-ref").value.trim() || null;
+          const ref = document.getElementById("bal-pay-ref").value.trim() || upiGuard.getCardRef() || null;
           await ApiClient.recordPayment({
             invoice_id: inv.id,
             payment_type: amountPaise >= duePaise ? "settlement" : "partial",
@@ -3187,6 +3851,8 @@ const App = {
     try {
       const ingredients = await ApiClient.getIngredients();
       const alerts = await ApiClient.getLowStockAlerts();
+      this._inventoryIngredients = ingredients;
+      const isAdmin = this.isAdmin();
 
       container.innerHTML = `
         ${alerts.length > 0 ? `
@@ -3209,6 +3875,7 @@ const App = {
                   <th>Reorder Level</th>
                   <th>Unit Cost</th>
                   <th>Status</th>
+                  ${isAdmin ? `<th>Actions</th>` : ""}
                 </tr>
               </thead>
               <tbody>
@@ -3224,6 +3891,11 @@ const App = {
                         ${ing.current_stock_quantity <= ing.reorder_level ? 'LOW STOCK' : 'ADEQUATE'}
                       </span>
                     </td>
+                    ${isAdmin ? `
+                      <td>
+                        <button type="button" class="btn btn-outline btn-sm" onclick="App.showEditIngredientModal('${this.escapeHtml(ing.id)}')">Edit</button>
+                      </td>
+                    ` : ""}
                   </tr>
                 `).join("")}
               </tbody>
@@ -3234,6 +3906,95 @@ const App = {
     } catch (err) {
       container.innerHTML = `<div style="color:var(--danger);">Error: ${this.escapeHtml(err.message)}</div>`;
     }
+  },
+
+  showEditIngredientModal(ingredientId) {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can edit inventory items.", "warning");
+      return;
+    }
+
+    const ing = (this._inventoryIngredients || []).find((x) => x.id === ingredientId);
+    if (!ing) {
+      this.showToast("Inventory item not found.", "danger");
+      return;
+    }
+
+    const modal = document.getElementById("main-modal");
+    const container = document.getElementById("modal-container");
+    modal.style.display = "flex";
+
+    container.innerHTML = `
+      <div class="modal-header">
+        <b>Edit Inventory Item</b>
+        <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+      </div>
+      <form id="edit-ingredient-form">
+        <div class="modal-body">
+          <div class="form-group">
+            <label class="form-label" for="edit-ing-name">Item Name *</label>
+            <input type="text" id="edit-ing-name" class="form-control" required value="${this.escapeHtml(ing.name)}" />
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+            <div class="form-group">
+              <label class="form-label" for="edit-ing-stock">Current Stock *</label>
+              <input type="number" id="edit-ing-stock" class="form-control" required min="0" step="0.01" value="${Number(ing.current_stock_quantity)}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="edit-ing-unit">Unit *</label>
+              <input type="text" id="edit-ing-unit" class="form-control" required maxlength="20" value="${this.escapeHtml(ing.unit)}" />
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+            <div class="form-group">
+              <label class="form-label" for="edit-ing-reorder">Reorder Level *</label>
+              <input type="number" id="edit-ing-reorder" class="form-control" required min="0" step="0.01" value="${Number(ing.reorder_level)}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="edit-ing-cost">Unit Cost (₹) *</label>
+              <input type="number" id="edit-ing-cost" class="form-control" required min="0" step="0.01" value="${(Number(ing.cost_per_unit_paise || 0) / 100).toFixed(2)}" />
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="App.closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Changes</button>
+        </div>
+      </form>
+    `;
+
+    document.getElementById("edit-ingredient-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = document.getElementById("edit-ing-name").value.trim();
+      const unit = document.getElementById("edit-ing-unit").value.trim();
+      const currentStock = parseFloat(document.getElementById("edit-ing-stock").value);
+      const reorderLevel = parseFloat(document.getElementById("edit-ing-reorder").value);
+      const costRupees = parseFloat(document.getElementById("edit-ing-cost").value);
+
+      if (!name || !unit) {
+        this.showToast("Item name and unit are required.", "warning");
+        return;
+      }
+      if (!Number.isFinite(currentStock) || currentStock < 0 || !Number.isFinite(reorderLevel) || reorderLevel < 0 || !Number.isFinite(costRupees) || costRupees < 0) {
+        this.showToast("Stock, reorder level, and unit cost must be non-negative numbers.", "warning");
+        return;
+      }
+
+      try {
+        await ApiClient.updateIngredient(ing.id, {
+          name,
+          unit,
+          current_stock_quantity: currentStock,
+          reorder_level: reorderLevel,
+          cost_per_unit_paise: Math.round(costRupees * 100)
+        });
+        this.closeModal();
+        this.showToast(`'${name}' updated successfully`, "success");
+        this.renderInventoryView();
+      } catch (err) {
+        this.showToast(err.message || "Failed to update inventory item", "danger");
+      }
+    });
   },
 
   // 8. REPORTS MODULE
@@ -3458,7 +4219,7 @@ const App = {
       this._directoryState = { users, customers, search: "" };
 
       container.innerHTML = `
-        <div class="filter-bar" style="margin-bottom:20px;">
+        <div class="filter-bar" style="margin-bottom:20px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
           <input
             type="text"
             id="directory-search-input"
@@ -3466,6 +4227,16 @@ const App = {
             placeholder="Search users or customers by name, username, phone, email, or role..."
             style="max-width:460px;"
           />
+          ${this.isAdmin() ? `
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline" onclick="App.showDatabaseConfigModal()">
+                Configure Database (PostgreSQL)
+              </button>
+              <button type="button" class="btn btn-primary" onclick="App.showAdminCredentialsModal()">
+                Change Admin Username &amp; Password
+              </button>
+            </div>
+          ` : ""}
         </div>
         <div id="users-customers-tables"></div>
       `;
@@ -3513,10 +4284,13 @@ const App = {
                 <th>Email</th>
                 <th>Phone</th>
                 <th>Status</th>
+                <th style="text-align:right;">Actions</th>
               </tr>
             </thead>
             <tbody>
-              ${filteredUsers.length ? filteredUsers.map((u) => `
+              ${filteredUsers.length ? filteredUsers.map((u) => {
+                const isSelf = this.currentUser && this.currentUser.user_id === u.id;
+                return `
                 <tr>
                   <td><b>${this.escapeHtml(u.full_name)}</b></td>
                   <td>${this.escapeHtml(u.username)}</td>
@@ -3528,8 +4302,12 @@ const App = {
                       ${u.is_active ? "ACTIVE" : "INACTIVE"}
                     </span>
                   </td>
+                  <td style="text-align:right; white-space:nowrap;">
+                    <button type="button" class="btn btn-danger-outline btn-sm" onclick="App.removeUser('${this.escapeHtml(u.id)}')" ${isSelf ? "disabled title='Cannot remove your own active account'" : ""}>Remove</button>
+                  </td>
                 </tr>
-              `).join("") : `<tr><td colspan="6" style="text-align:center; color:var(--text-muted);">No matching staff users found.</td></tr>`}
+              `;
+              }).join("") : `<tr><td colspan="7" style="text-align:center; color:var(--text-muted);">No matching staff users found.</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -3550,6 +4328,7 @@ const App = {
                 <th>ID Proof</th>
                 <th>GSTIN</th>
                 <th>Outstanding Balance</th>
+                <th style="text-align:right;">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -3562,13 +4341,214 @@ const App = {
                   <td>${c.id_proof_type ? `${this.escapeHtml(c.id_proof_type)}: ${this.escapeHtml(c.id_proof_number || "")}` : "-"}</td>
                   <td>${this.escapeHtml(c.gstin || "-")}</td>
                   <td><b>${this.formatPaise(c.outstanding_balance_paise || 0)}</b></td>
+                  <td style="text-align:right; white-space:nowrap;">
+                    <button type="button" class="btn btn-danger-outline btn-sm" onclick="App.removeCustomer('${this.escapeHtml(c.id)}')">Remove</button>
+                  </td>
                 </tr>
-              `).join("") : `<tr><td colspan="7" style="text-align:center; color:var(--text-muted);">No matching customers found.</td></tr>`}
+              `).join("") : `<tr><td colspan="8" style="text-align:center; color:var(--text-muted);">No matching customers found.</td></tr>`}
             </tbody>
           </table>
         </div>
       </div>
     `;
+  },
+
+  showEditUserModal(userId) {
+    const user = (this._directoryState?.users || []).find((u) => u.id === userId);
+    if (!user) {
+      this.showToast("Staff user not found.", "warning");
+      return;
+    }
+    const roleVal = String(user.role || "waiter").toLowerCase();
+    this.openModal(`
+      <div class="modal-header">
+        <h3>Edit Staff User</h3>
+        <button class="modal-close" onclick="App.closeModal()">&times;</button>
+      </div>
+      <form id="edit-user-form" style="padding:20px;">
+        <div class="auth-grid-2">
+          <div class="form-group">
+            <label class="form-label" for="eu-fullname">Full Name *</label>
+            <input type="text" id="eu-fullname" class="form-control" value="${this.escapeHtml(user.full_name || "")}" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="eu-username">Username *</label>
+            <input type="text" id="eu-username" class="form-control" value="${this.escapeHtml(user.username || "")}" required />
+          </div>
+        </div>
+        <div class="auth-grid-2">
+          <div class="form-group">
+            <label class="form-label" for="eu-email">Email *</label>
+            <input type="email" id="eu-email" class="form-control" value="${this.escapeHtml(user.email || "")}" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="eu-phone">Phone</label>
+            <input type="text" id="eu-phone" class="form-control" value="${this.escapeHtml(user.phone || "")}" />
+          </div>
+        </div>
+        <div class="auth-grid-2">
+          <div class="form-group">
+            <label class="form-label" for="eu-role">Role *</label>
+            <select id="eu-role" class="form-control">
+              <option value="admin" ${roleVal === "admin" ? "selected" : ""}>Admin</option>
+              <option value="cashier" ${roleVal === "cashier" ? "selected" : ""}>Cashier</option>
+              <option value="waiter" ${roleVal === "waiter" ? "selected" : ""}>Waiter</option>
+              <option value="chef" ${roleVal === "chef" ? "selected" : ""}>Chef</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="eu-status">Status *</label>
+            <select id="eu-status" class="form-control">
+              <option value="true" ${user.is_active ? "selected" : ""}>ACTIVE</option>
+              <option value="false" ${!user.is_active ? "selected" : ""}>INACTIVE</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="eu-password">New Password (Optional)</label>
+          <input type="password" id="eu-password" class="form-control" placeholder="Leave blank to keep current password" />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+          <button type="button" class="btn btn-outline" onclick="App.closeModal()">Cancel</button>
+          <button type="submit" id="eu-submit-btn" class="btn btn-primary">Save Changes</button>
+        </div>
+      </form>
+    `);
+
+    document.getElementById("edit-user-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("eu-submit-btn");
+      btn.disabled = true;
+      btn.textContent = "Saving...";
+      try {
+        await ApiClient.updateUser(userId, {
+          full_name: document.getElementById("eu-fullname").value.trim(),
+          username: document.getElementById("eu-username").value.trim(),
+          email: document.getElementById("eu-email").value.trim(),
+          phone: document.getElementById("eu-phone").value.trim() || null,
+          role: document.getElementById("eu-role").value,
+          is_active: document.getElementById("eu-status").value === "true",
+          password: document.getElementById("eu-password").value.trim() || null
+        });
+        this.showToast("Staff user updated successfully.", "success");
+        this.closeModal();
+        this.renderUsersCustomersView();
+      } catch (err) {
+        this.showToast(err.message || "Failed to update staff user.", "danger");
+        btn.disabled = false;
+        btn.textContent = "Save Changes";
+      }
+    });
+  },
+
+  async removeUser(userId) {
+    const user = (this._directoryState?.users || []).find((u) => u.id === userId);
+    if (!user) return;
+    if (!window.confirm(`Remove staff user "${user.full_name}" (${user.username})?`)) return;
+    try {
+      const res = await ApiClient.deleteUser(userId);
+      this.showToast(res.message || "Staff user removed.", "info");
+      this.renderUsersCustomersView();
+    } catch (err) {
+      this.showToast(err.message || "Could not remove staff user.", "danger");
+    }
+  },
+
+  showEditCustomerModal(customerId) {
+    const cust = (this._directoryState?.customers || []).find((c) => c.id === customerId);
+    if (!cust) {
+      this.showToast("Customer not found.", "warning");
+      return;
+    }
+    const cType = String(cust.customer_type || "regular").toLowerCase();
+    this.openModal(`
+      <div class="modal-header">
+        <h3>Edit Customer</h3>
+        <button class="modal-close" onclick="App.closeModal()">&times;</button>
+      </div>
+      <form id="edit-customer-form" style="padding:20px;">
+        <div class="auth-grid-2">
+          <div class="form-group">
+            <label class="form-label" for="ec-name">Name *</label>
+            <input type="text" id="ec-name" class="form-control" value="${this.escapeHtml(cust.name || "")}" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="ec-phone">Phone *</label>
+            <input type="text" id="ec-phone" class="form-control" value="${this.escapeHtml(cust.phone || "")}" required />
+          </div>
+        </div>
+        <div class="auth-grid-2">
+          <div class="form-group">
+            <label class="form-label" for="ec-email">Email</label>
+            <input type="email" id="ec-email" class="form-control" value="${this.escapeHtml(cust.email || "")}" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="ec-type">Customer Type</label>
+            <select id="ec-type" class="form-control">
+              <option value="regular" ${cType === "regular" ? "selected" : ""}>REGULAR</option>
+              <option value="corporate" ${cType === "corporate" ? "selected" : ""}>CORPORATE</option>
+              <option value="vip" ${cType === "vip" ? "selected" : ""}>VIP</option>
+            </select>
+          </div>
+        </div>
+        <div class="auth-grid-2">
+          <div class="form-group">
+            <label class="form-label" for="ec-id-type">ID Proof Type</label>
+            <input type="text" id="ec-id-type" class="form-control" value="${this.escapeHtml(cust.id_proof_type || "")}" placeholder="Aadhaar / Passport" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="ec-id-num">ID Proof Number</label>
+            <input type="text" id="ec-id-num" class="form-control" value="${this.escapeHtml(cust.id_proof_number || "")}" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="ec-gstin">GSTIN</label>
+          <input type="text" id="ec-gstin" class="form-control" value="${this.escapeHtml(cust.gstin || "")}" />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+          <button type="button" class="btn btn-outline" onclick="App.closeModal()">Cancel</button>
+          <button type="submit" id="ec-submit-btn" class="btn btn-primary">Save Changes</button>
+        </div>
+      </form>
+    `);
+
+    document.getElementById("edit-customer-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("ec-submit-btn");
+      btn.disabled = true;
+      btn.textContent = "Saving...";
+      try {
+        await ApiClient.updateCustomer(customerId, {
+          name: document.getElementById("ec-name").value.trim(),
+          phone: document.getElementById("ec-phone").value.trim(),
+          email: document.getElementById("ec-email").value.trim() || null,
+          customer_type: document.getElementById("ec-type").value,
+          id_proof_type: document.getElementById("ec-id-type").value.trim() || null,
+          id_proof_number: document.getElementById("ec-id-num").value.trim() || null,
+          gstin: document.getElementById("ec-gstin").value.trim() || null
+        });
+        this.showToast("Customer updated successfully.", "success");
+        this.closeModal();
+        this.renderUsersCustomersView();
+      } catch (err) {
+        this.showToast(err.message || "Failed to update customer.", "danger");
+        btn.disabled = false;
+        btn.textContent = "Save Changes";
+      }
+    });
+  },
+
+  async removeCustomer(customerId) {
+    const cust = (this._directoryState?.customers || []).find((c) => c.id === customerId);
+    if (!cust) return;
+    if (!window.confirm(`Remove customer "${cust.name}"?`)) return;
+    try {
+      const res = await ApiClient.deleteCustomer(customerId);
+      this.showToast(res.message || "Customer removed.", "info");
+      this.renderUsersCustomersView();
+    } catch (err) {
+      this.showToast(err.message || "Could not remove customer.", "danger");
+    }
   },
 
   // MODAL HANDLERS
@@ -3660,8 +4640,7 @@ const App = {
       const preview = await ApiClient.getBillingPreview(params);
       this._pendingFolio = { params, preview };
       const isRoomFolio = Boolean(params.room_booking_id);
-      const isReceptionist = this.isReceptionist();
-      const canSettle = !isReceptionist || isRoomFolio;
+      const canSettle = true;
 
       container.innerHTML = `
         <div class="modal-header">
@@ -3723,7 +4702,6 @@ const App = {
                 <option value="upi">UPI</option>
                 <option value="card_credit">Credit Card</option>
                 <option value="card_debit">Debit Card</option>
-                <option value="bank_transfer">Bank Transfer</option>
               </select>
             </div>
             <div class="form-group">
@@ -3736,6 +4714,8 @@ const App = {
             <label class="form-label" for="inv-pay-ref">Transaction Reference (Optional)</label>
             <input type="text" id="inv-pay-ref" class="form-control" placeholder="e.g. UPI/TXN/12345" />
           </div>
+
+          <div id="inv-upi-qr-box" style="display:none; margin-top:14px;"></div>
 
           ${isRoomCheckout ? `
             <div class="form-group" style="margin-bottom:0;">
@@ -3764,12 +4744,23 @@ const App = {
       payMethodSelect.required = amountPaise > 0;
     };
 
+    const upiPanel = this.bindUpiQrPanel({
+      methodSelect: payMethodSelect,
+      amountInput: payAmountInput,
+      containerEl: document.getElementById("inv-upi-qr-box"),
+      submitBtn: document.getElementById("inv-confirm-btn"),
+      note: isRoomCheckout
+        ? `Room ${preview.room_number || ""} Bill`.trim()
+        : (preview.table_number ? `Table ${preview.table_number} Bill` : "Hotel Bill Payment")
+    });
+
     discountInput.addEventListener("input", () => {
       const discPaise = Math.max(0, Math.round(parseFloat(discountInput.value || "0") * 100));
       const duePaise = Math.max(0, baseNetPaise - discPaise);
       payAmountInput.value = (duePaise / 100).toFixed(2);
       if (netPayableEl) netPayableEl.textContent = this.formatPaise(duePaise);
       syncPaymentRequirement();
+      upiPanel.refresh();
     });
     payAmountInput.addEventListener("input", syncPaymentRequirement);
 
@@ -3782,6 +4773,15 @@ const App = {
         payMethodSelect.focus();
         return;
       }
+      if (!upiPanel.isConfirmed()) {
+        this.showToast(
+          paymentMethod === "upi"
+            ? "Please wait for the customer to scan and pay via UPI before generating the bill."
+            : "Please swipe the card on the POS machine and confirm payment before generating the bill.",
+          "warning"
+        );
+        return;
+      }
 
       const confirmBtn = document.getElementById("inv-confirm-btn");
       confirmBtn.disabled = true;
@@ -3789,7 +4789,7 @@ const App = {
 
       const discountPaise = Math.max(0, Math.round(parseFloat(discountInput.value || "0") * 100));
       const discountReason = document.getElementById("inv-discount-reason").value.trim() || null;
-      const txRef = document.getElementById("inv-pay-ref").value.trim() || null;
+      const txRef = document.getElementById("inv-pay-ref").value.trim() || upiPanel.getCardRef() || null;
       const roomStatusAfterCheckout = isRoomCheckout
         ? (document.getElementById("inv-room-status")?.value || "cleaning")
         : undefined;
@@ -3819,23 +4819,308 @@ const App = {
     });
   },
 
+  bindUpiQrPanel({ methodSelect, amountInput, containerEl, submitBtn = null, note = "Bill Payment" }) {
+    if (!methodSelect || !amountInput || !containerEl) {
+      return { refresh: () => {}, isConfirmed: () => true, getCardRef: () => null };
+    }
+    let timer = null;
+    let reqSeq = 0;
+    let upiConfirmed = false;
+    let cardConfirmed = false;
+    let cardLast4Digits = "";
+    let cardPosRef = "";
+    let cardSwipePending = false;
+
+    const isCardMethod = (m) => m === "card_credit" || m === "card_debit";
+
+    const syncSubmitState = () => {
+      const amount = parseFloat(amountInput.value || "0");
+      const active = Number.isFinite(amount) && amount > 0;
+      const method = methodSelect.value;
+
+      if (method === "upi" && active) {
+        if (submitBtn) submitBtn.disabled = !upiConfirmed;
+        const badgeEl = containerEl.querySelector("#upi-status-badge");
+        if (badgeEl) {
+          if (upiConfirmed) {
+            badgeEl.textContent = "UPI Payment Confirmed — Ready to Generate Bill";
+            badgeEl.style.background = "#DCFCE7";
+            badgeEl.style.color = "#166534";
+          } else {
+            badgeEl.textContent = "Waiting for customer to scan & pay...";
+            badgeEl.style.background = "#FEF3C7";
+            badgeEl.style.color = "#92400E";
+          }
+        }
+      } else if (isCardMethod(method) && active) {
+        const ready = cardConfirmed;
+        if (submitBtn) submitBtn.disabled = !ready;
+        const badgeEl = containerEl.querySelector("#card-status-badge");
+        if (badgeEl) {
+          if (cardSwipePending) {
+            badgeEl.textContent = "Waiting for customer to swipe/tap card on machine...";
+            badgeEl.style.background = "#DBEAFE";
+            badgeEl.style.color = "#1D4ED8";
+          } else if (ready) {
+            badgeEl.textContent = "Card Swipe Successful — Ready to Generate Bill";
+            badgeEl.style.background = "#DCFCE7";
+            badgeEl.style.color = "#166534";
+          } else {
+            badgeEl.textContent = "Waiting for card swipe on POS machine...";
+            badgeEl.style.background = "#FEF3C7";
+            badgeEl.style.color = "#92400E";
+          }
+        }
+      } else {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    };
+
+    const renderCardPanel = (amount) => {
+      const label = methodSelect.value === "card_credit" ? "Credit Card" : "Debit Card";
+      containerEl.style.display = "block";
+      containerEl.innerHTML = `
+        <div style="padding:14px; border:1px solid #CBD5E1; border-radius:10px; background:#F8FAFC;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+            <span style="font-weight:700; font-size:13px; color:var(--primary);">${label} Swipe Machine · ₹${amount.toFixed(2)}</span>
+            <span id="card-status-badge" style="padding:3px 9px; border-radius:999px; font-size:11px; font-weight:600; background:#FEF3C7; color:#92400E;">
+              Waiting for card swipe on POS machine...
+            </span>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px;">
+            <button type="button" id="card-swipe-btn" class="btn btn-primary btn-sm" style="flex:1;">
+              Swipe / Tap Card on Machine (₹${amount.toFixed(2)})
+            </button>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1.5fr; gap:10px; margin-bottom:10px;">
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label" for="pay-card-last4" style="font-size:12px;">Card Last 4 (Optional)</label>
+              <input type="text" id="pay-card-last4" class="form-control" inputmode="numeric" maxlength="4" placeholder="1234" autocomplete="off" />
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label" for="pay-card-ref" style="font-size:12px;">POS Approval / RRN Ref</label>
+              <input type="text" id="pay-card-ref" class="form-control" maxlength="40" placeholder="Auto or from POS slip" autocomplete="off" />
+            </div>
+          </div>
+          <label style="display:flex; align-items:center; gap:8px; padding:9px 10px; border-radius:8px; background:#FFFFFF; border:1px solid #CBD5E1; cursor:pointer; font-size:13px; font-weight:600; color:var(--primary);">
+            <input type="checkbox" id="card-paid-confirm-chk" style="width:16px; height:16px; cursor:pointer;" />
+            <span>Card swipe payment of ₹${amount.toFixed(2)} successful</span>
+          </label>
+        </div>
+      `;
+
+      const swipeBtn = containerEl.querySelector("#card-swipe-btn");
+      const last4Input = containerEl.querySelector("#pay-card-last4");
+      const refInput = containerEl.querySelector("#pay-card-ref");
+      const paidChk = containerEl.querySelector("#card-paid-confirm-chk");
+
+      if (last4Input) {
+        last4Input.addEventListener("input", () => {
+          const digits = last4Input.value.replace(/\D/g, "").slice(0, 4);
+          cardLast4Digits = digits;
+          last4Input.value = digits;
+        });
+      }
+      if (refInput) {
+        refInput.addEventListener("input", () => {
+          cardPosRef = refInput.value.trim();
+        });
+      }
+      if (paidChk) {
+        paidChk.addEventListener("change", () => {
+          cardConfirmed = paidChk.checked;
+          if (cardConfirmed && !cardPosRef) {
+            cardPosRef = `POS-${String(Date.now()).slice(-6)}`;
+            if (refInput) refInput.value = cardPosRef;
+          }
+          syncSubmitState();
+        });
+      }
+      if (swipeBtn) {
+        swipeBtn.addEventListener("click", () => {
+          cardSwipePending = true;
+          swipeBtn.disabled = true;
+          swipeBtn.textContent = "Waiting for Card Swipe...";
+          syncSubmitState();
+          setTimeout(() => {
+            if (!containerEl.contains(swipeBtn)) return;
+            cardSwipePending = false;
+            cardConfirmed = true;
+            if (!cardPosRef) {
+              cardPosRef = `POS-${String(Date.now()).slice(-6)}`;
+              if (refInput) refInput.value = cardPosRef;
+            }
+            if (paidChk) paidChk.checked = true;
+            swipeBtn.disabled = false;
+            swipeBtn.textContent = "Re-Swipe Card on Machine";
+            syncSubmitState();
+            this.showToast(`Card swipe approved (${cardPosRef}). Ready to generate & store bill.`, "success");
+          }, 900);
+        });
+      }
+      syncSubmitState();
+    };
+
+    const renderQr = async () => {
+      upiConfirmed = false;
+      cardConfirmed = false;
+      cardSwipePending = false;
+      cardLast4Digits = "";
+      cardPosRef = "";
+      const method = methodSelect.value;
+
+      if (method !== "upi" && !isCardMethod(method)) {
+        containerEl.style.display = "none";
+        containerEl.innerHTML = "";
+        syncSubmitState();
+        return;
+      }
+
+      const amount = parseFloat(amountInput.value || "0");
+      containerEl.style.display = "block";
+      if (!Number.isFinite(amount) || amount <= 0) {
+        containerEl.innerHTML = `
+          <div style="padding:14px; border:1px dashed #CBD5E1; border-radius:10px; background:#F8FAFC; text-align:center; color:var(--text-muted); font-size:13px;">
+            Enter an amount greater than ₹0.00 to continue.
+          </div>
+        `;
+        syncSubmitState();
+        return;
+      }
+
+      if (isCardMethod(method)) {
+        renderCardPanel(amount);
+        return;
+      }
+
+      syncSubmitState();
+      const seq = ++reqSeq;
+      containerEl.innerHTML = `
+        <div style="padding:16px; border:1px solid #CBD5E1; border-radius:10px; background:#F8FAFC; text-align:center; color:var(--text-muted); font-size:13px;">
+          Generating UPI QR for ₹${amount.toFixed(2)}...
+        </div>
+      `;
+
+      try {
+        const data = await ApiClient.getUpiQr({
+          amount: amount.toFixed(2),
+          note
+        });
+        if (seq !== reqSeq || methodSelect.value !== "upi") return;
+
+        containerEl.innerHTML = `
+          <div style="padding:16px; border:1px solid #CBD5E1; border-radius:10px; background:#F8FAFC; text-align:center;">
+            <div style="font-weight:700; font-size:14px; color:var(--primary); margin-bottom:4px;">Scan &amp; Pay via any UPI App</div>
+            <div style="font-size:18px; font-weight:800; color:#DC2626; margin-bottom:8px;">₹${this.escapeHtml(data.amount)}</div>
+            <div id="upi-status-badge" style="display:inline-block; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:600; margin-bottom:10px; background:#FEF3C7; color:#92400E;">
+              Waiting for customer to scan &amp; pay...
+            </div>
+            <div>
+              <div style="display:inline-block; padding:10px; background:#FFFFFF; border:1px solid #E2E8F0; border-radius:10px;">
+                ${data.svg}
+              </div>
+            </div>
+            <div style="margin-top:10px; font-size:12px; color:var(--text-muted);">
+              UPI ID: <b style="color:var(--primary);">${this.escapeHtml(data.upi_id)}</b>
+            </div>
+            <label style="display:flex; align-items:center; justify-content:center; gap:8px; margin-top:12px; padding:10px; border-radius:8px; background:#FFFFFF; border:1px solid #CBD5E1; cursor:pointer; font-size:13px; font-weight:600; color:var(--primary);">
+              <input type="checkbox" id="upi-paid-confirm-chk" style="width:16px; height:16px; cursor:pointer;" />
+              <span>Customer has scanned &amp; paid ₹${this.escapeHtml(data.amount)}</span>
+            </label>
+          </div>
+        `;
+
+        const paidChk = containerEl.querySelector("#upi-paid-confirm-chk");
+        if (paidChk) {
+          paidChk.addEventListener("change", () => {
+            upiConfirmed = paidChk.checked;
+            syncSubmitState();
+          });
+        }
+        syncSubmitState();
+      } catch (err) {
+        if (seq !== reqSeq) return;
+        containerEl.innerHTML = `
+          <div style="padding:12px; border:1px solid #FCA5A5; border-radius:10px; background:#FEF2F2; color:#B91C1C; font-size:12px; text-align:center;">
+            Could not generate UPI QR: ${this.escapeHtml(err.message)}
+          </div>
+        `;
+        syncSubmitState();
+      }
+    };
+
+    const scheduleRender = (immediate = false) => {
+      if (timer) clearTimeout(timer);
+      if (immediate) {
+        renderQr();
+      } else {
+        timer = setTimeout(renderQr, 150);
+      }
+    };
+
+    methodSelect.addEventListener("change", () => scheduleRender(true));
+    amountInput.addEventListener("input", () => scheduleRender(false));
+    scheduleRender(true);
+    return {
+      refresh: () => scheduleRender(false),
+      isConfirmed: () => {
+        const amount = parseFloat(amountInput.value || "0");
+        if (!Number.isFinite(amount) || amount <= 0) return true;
+        if (methodSelect.value === "upi") return upiConfirmed;
+        if (isCardMethod(methodSelect.value)) return cardConfirmed;
+        return true;
+      },
+      getCardRef: () => {
+        if (!isCardMethod(methodSelect.value) || !cardConfirmed) return null;
+        const parts = [];
+        if (cardLast4Digits.length === 4) parts.push(`CARD-****${cardLast4Digits}`);
+        if (cardPosRef) parts.push(cardPosRef);
+        return parts.length > 0 ? parts.join(" · ") : "POS-SWIPE";
+      }
+    };
+  },
+
   async finalizeInvoice(params, options = {}) {
     try {
       const { _payment, ...invoicePayload } = params;
-      const invoice = await ApiClient.createInvoice(invoicePayload);
-      if (_payment && _payment.amount_paise > 0) {
+      let invoice = null;
+      let alreadyGenerated = false;
+      try {
+        invoice = await ApiClient.createInvoice(invoicePayload);
+      } catch (createErr) {
+        if (!String(createErr?.message || "").toLowerCase().includes("already generated")) {
+          throw createErr;
+        }
+        alreadyGenerated = true;
+        const existingList = await ApiClient.getInvoices(
+          invoicePayload.order_id ? { bill_type: "restaurant" } : invoicePayload.room_booking_id ? { bill_type: "room" } : {}
+        );
+        invoice = (Array.isArray(existingList) ? existingList : []).find((inv) =>
+          (invoicePayload.order_id && inv.order_id === invoicePayload.order_id) ||
+          (invoicePayload.room_booking_id && inv.room_booking_id === invoicePayload.room_booking_id)
+        );
+        if (!invoice) {
+          throw createErr;
+        }
+      }
+
+      const balanceDue = Number(invoice.balance_amount_paise ?? invoice.net_payable_paise ?? 0);
+      if (_payment && _payment.amount_paise > 0 && balanceDue > 0) {
+        const payAmount = Math.min(_payment.amount_paise, balanceDue);
         await ApiClient.recordPayment({
           invoice_id: invoice.id,
-          payment_type: _payment.amount_paise >= invoice.net_payable_paise ? "settlement" : "partial",
+          payment_type: payAmount >= balanceDue ? "settlement" : "partial",
           payment_method: _payment.payment_method,
-          amount_paise: _payment.amount_paise,
+          amount_paise: payAmount,
           transaction_reference: _payment.transaction_reference
         });
       }
       this.showToast(
         options.checkoutMode
           ? `Guest checked out! Invoice ${invoice.invoice_number} settled.`
-          : `Invoice ${invoice.invoice_number} settled!`,
+          : alreadyGenerated && balanceDue <= 0
+            ? `Invoice ${invoice.invoice_number} was already settled.`
+            : `Invoice ${invoice.invoice_number} settled!`,
         "success"
       );
       this.refreshBillRequestsBadge();
@@ -3986,6 +5271,8 @@ const App = {
               </div>
             </div>
 
+            <div id="chk-upi-qr-box" style="display:none; margin:12px 0;"></div>
+
             <div class="form-group" style="margin-bottom:0;">
               <label class="form-label" for="chk-requests">Special Requests (Optional)</label>
               <input type="text" id="chk-requests" class="form-control" placeholder="e.g. Early breakfast, extra pillows" />
@@ -3993,12 +5280,29 @@ const App = {
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-outline" onclick="App.closeModal()">Cancel</button>
-            <button type="submit" class="btn btn-primary" ${rooms.length === 0 ? "disabled" : ""}>Complete Check-in</button>
+            <button type="submit" id="chk-submit-btn" class="btn btn-primary" ${rooms.length === 0 ? "disabled" : ""}>Complete Check-in</button>
           </div>
         </form>
       `;
 
       const phoneInput = document.getElementById("chk-phone");
+      const chkSubmitBtn = document.getElementById("chk-submit-btn");
+      const chkUpiPanel = this.bindUpiQrPanel({
+        methodSelect: document.getElementById("chk-pay-method"),
+        amountInput: document.getElementById("chk-advance"),
+        containerEl: document.getElementById("chk-upi-qr-box"),
+        submitBtn: chkSubmitBtn,
+        note: "Room Check-In Advance Deposit"
+      });
+      if (rooms.length === 0 && chkSubmitBtn) {
+        chkSubmitBtn.disabled = true;
+      }
+      document.getElementById("chk-pay-method")?.addEventListener("change", () => {
+        if (rooms.length === 0 && chkSubmitBtn) chkSubmitBtn.disabled = true;
+      });
+      document.getElementById("chk-advance")?.addEventListener("input", () => {
+        if (rooms.length === 0 && chkSubmitBtn) chkSubmitBtn.disabled = true;
+      });
       phoneInput.addEventListener("input", () => {
         const digitsOnly = String(phoneInput.value || "").replace(/\D/g, "").slice(0, 10);
         if (phoneInput.value !== digitsOnly) {
@@ -4298,6 +5602,978 @@ const App = {
 
   closeModal() {
     document.getElementById("main-modal").style.display = "none";
+  },
+
+  _buildAdminCredentialsFieldsHtml(currentUsername, prefix = "admin") {
+    return `
+      <div style="margin-bottom:16px; padding:10px 14px; border-radius:var(--radius-sm); background:#F8FAFC; border:1px solid var(--border-color); font-size:13px; color:var(--text-muted);">
+        Signed in as <b style="color:var(--primary);">${this.escapeHtml(currentUsername)}</b>. Enter your current password to update your username, password, or both.
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="${prefix}-current-password">Current Password</label>
+        <div class="password-input-wrap">
+          <input type="password" id="${prefix}-current-password" class="form-control" placeholder="Enter your current password" required autocomplete="current-password" />
+          <button type="button" id="toggle-${prefix}-current-pwd" class="password-toggle-btn" aria-label="Show password">Show</button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="${prefix}-new-username">New Username <span style="font-weight:400; color:var(--text-muted);">(optional)</span></label>
+        <input type="text" id="${prefix}-new-username" class="form-control" placeholder="Current: ${this.escapeHtml(currentUsername)} (leave blank to keep)" autocomplete="username" />
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="${prefix}-new-password">New Password <span style="font-weight:400; color:var(--text-muted);">(optional)</span></label>
+        <div class="password-input-wrap">
+          <input type="password" id="${prefix}-new-password" class="form-control" placeholder="Leave blank to keep current password" autocomplete="new-password" />
+          <button type="button" id="toggle-${prefix}-new-pwd" class="password-toggle-btn" aria-label="Show password">Show</button>
+        </div>
+        ${this.renderPasswordRulesHtml(`${prefix}-cred-rule`)}
+      </div>
+      <div class="form-group" style="margin-bottom:0;">
+        <label class="form-label" for="${prefix}-confirm-password">Confirm New Password</label>
+        <div class="password-input-wrap">
+          <input type="password" id="${prefix}-confirm-password" class="form-control" placeholder="Re-enter new password" autocomplete="new-password" />
+          <button type="button" id="toggle-${prefix}-confirm-pwd" class="password-toggle-btn" aria-label="Show password">Show</button>
+        </div>
+        <div id="${prefix}-confirm-hint" class="field-hint"></div>
+      </div>
+      <div id="${prefix}-credentials-error" class="auth-error" style="margin-top:12px; margin-bottom:0;"></div>
+    `;
+  },
+
+  _bindAdminCredentialsForm(prefix = "admin", onSuccess = null) {
+    this.bindPasswordToggle(`toggle-${prefix}-current-pwd`, `${prefix}-current-password`);
+    this.bindPasswordToggle(`toggle-${prefix}-new-pwd`, `${prefix}-new-password`);
+    this.bindPasswordToggle(`toggle-${prefix}-confirm-pwd`, `${prefix}-confirm-password`);
+    const { updatePasswordChecklist, updateConfirmHint } = this.bindPasswordChecklist(
+      `${prefix}-new-password`,
+      `${prefix}-confirm-password`,
+      `${prefix}-confirm-hint`,
+      `${prefix}-cred-rule`
+    );
+
+    const form = document.getElementById(`${prefix}-credentials-form`);
+    const errorEl = document.getElementById(`${prefix}-credentials-error`);
+    const submitBtn = document.getElementById(`${prefix}-credentials-submit-btn`);
+
+    const showErr = (msg) => {
+      errorEl.textContent = msg;
+      errorEl.style.display = msg ? "block" : "none";
+    };
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showErr("");
+
+      const currentPassword = document.getElementById(`${prefix}-current-password`).value;
+      const newUsername = document.getElementById(`${prefix}-new-username`).value.trim();
+      const newPassword = document.getElementById(`${prefix}-new-password`).value;
+      const confirmPassword = document.getElementById(`${prefix}-confirm-password`).value;
+
+      if (!currentPassword) {
+        showErr("Please enter your current password.");
+        return;
+      }
+
+      if (!newUsername && !newPassword) {
+        showErr("Please enter a new username, a new password, or both.");
+        return;
+      }
+
+      if (newUsername && !/^[a-zA-Z0-9_.-]{3,50}$/.test(newUsername)) {
+        showErr("Username must be 3-50 characters and contain only letters, numbers, '.', '-', or '_'.");
+        return;
+      }
+
+      if (newPassword) {
+        const rulesMet = updatePasswordChecklist(true);
+        const matches = updateConfirmHint();
+        if (!rulesMet) {
+          showErr("Please satisfy all new password requirements.");
+          return;
+        }
+        if (!matches || newPassword !== confirmPassword) {
+          showErr("New passwords do not match.");
+          return;
+        }
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Saving...";
+      try {
+        const res = await ApiClient.updateAdminCredentials({
+          current_password: currentPassword,
+          new_username: newUsername || null,
+          new_password: newPassword || null
+        });
+        ApiClient.setSession(res);
+        this.currentUser = ApiClient.getUser();
+        this.showToast(res.message || "Admin credentials updated successfully.", "success");
+        if (onSuccess) onSuccess(res);
+      } catch (err) {
+        showErr(err.message || "Failed to update admin credentials.");
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Save Changes";
+      }
+    });
+  },
+
+  renderAdminCredentialsView() {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can change admin credentials.", "warning");
+      return;
+    }
+    const container = document.getElementById("view-content");
+    const currentUsername = this.currentUser?.username || "admin";
+    container.innerHTML = `
+      <div class="card" style="max-width:640px;">
+        <div class="card-header">
+          <span class="card-title">Change Admin Username &amp; Password</span>
+        </div>
+        <form id="page-admin-credentials-form" novalidate>
+          <div style="padding:24px;">
+            ${this._buildAdminCredentialsFieldsHtml(currentUsername, "page-admin")}
+          </div>
+          <div class="modal-footer">
+            <button type="submit" id="page-admin-credentials-submit-btn" class="btn btn-primary">Save Changes</button>
+          </div>
+        </form>
+      </div>
+    `;
+    this._bindAdminCredentialsForm("page-admin", () => {
+      this.renderAdminCredentialsView();
+    });
+  },
+
+  showAdminCredentialsModal() {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can change admin credentials.", "warning");
+      return;
+    }
+
+    const currentUsername = this.currentUser?.username || "admin";
+    const modal = document.getElementById("main-modal");
+    const container = document.getElementById("modal-container");
+    container.innerHTML = `
+      <div class="modal-header">
+        <h3>Change Admin Username &amp; Password</h3>
+        <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+      </div>
+      <form id="admin-credentials-form" novalidate>
+        <div class="modal-body">
+          ${this._buildAdminCredentialsFieldsHtml(currentUsername, "admin")}
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="App.closeModal()">Cancel</button>
+          <button type="submit" id="admin-credentials-submit-btn" class="btn btn-primary">Save Changes</button>
+        </div>
+      </form>
+    `;
+    modal.style.display = "flex";
+
+    this._bindAdminCredentialsForm("admin", () => {
+      this.closeModal();
+      if (this.activeModule === "users-customers" || this.activeModule === "admin-credentials") {
+        this.navigate(this.activeModule);
+      }
+    });
+  },
+
+  _buildDatabaseConfigFieldsHtml(current, prefix = "db") {
+    const isPg = String(current.dialect || "").toLowerCase().startsWith("postgres");
+    const activeSummary = isPg
+      ? `PostgreSQL · ${current.host || "localhost"}:${current.port || 5432}/${current.database || "smart_hotel_db"} (user: ${current.username || "postgres"})`
+      : `${String(current.dialect || "sqlite").toUpperCase()} · ${current.database || "local file"}`;
+
+    const defaultHost = isPg && current.host ? current.host : "localhost";
+    const defaultPort = isPg && current.port ? current.port : 5432;
+    const defaultDb = isPg && current.database ? current.database : "smart_hotel_db";
+    const defaultUser = isPg && current.username ? current.username : "postgres";
+
+    return `
+      <div style="margin-bottom:16px; padding:10px 14px; border-radius:var(--radius-sm); background:#F8FAFC; border:1px solid var(--border-color); font-size:13px; color:var(--text-muted);">
+        Active database: <b style="color:var(--primary);">${this.escapeHtml(activeSummary)}</b>
+      </div>
+      <div style="display:grid; grid-template-columns:2fr 1fr; gap:12px;">
+        <div class="form-group">
+          <label class="form-label" for="${prefix}-host">PostgreSQL Host</label>
+          <input type="text" id="${prefix}-host" class="form-control" value="${this.escapeHtml(defaultHost)}" placeholder="localhost" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="${prefix}-port">Port</label>
+          <input type="number" id="${prefix}-port" class="form-control" value="${this.escapeHtml(String(defaultPort))}" min="1" max="65535" required />
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="${prefix}-name">Database Name</label>
+        <input type="text" id="${prefix}-name" class="form-control" value="${this.escapeHtml(defaultDb)}" placeholder="smart_hotel_db" required />
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="${prefix}-username">PostgreSQL Username</label>
+        <input type="text" id="${prefix}-username" class="form-control" value="${this.escapeHtml(defaultUser)}" placeholder="postgres" required autocomplete="username" />
+      </div>
+      <div class="form-group" style="margin-bottom:0;">
+        <label class="form-label" for="${prefix}-password">PostgreSQL Password</label>
+        <div class="password-input-wrap">
+          <input type="password" id="${prefix}-password" class="form-control" placeholder="Enter PostgreSQL password" required autocomplete="current-password" />
+          <button type="button" id="toggle-${prefix}-password" class="password-toggle-btn" aria-label="Show password">Show</button>
+        </div>
+      </div>
+      <div id="${prefix}-config-error" class="auth-error" style="margin-top:12px; margin-bottom:0;"></div>
+    `;
+  },
+
+  _bindDatabaseConfigForm(prefix = "db", onSuccess = null) {
+    this.bindPasswordToggle(`toggle-${prefix}-password`, `${prefix}-password`);
+
+    const form = document.getElementById(`${prefix}-config-form`);
+    const errorEl = document.getElementById(`${prefix}-config-error`);
+    const submitBtn = document.getElementById(`${prefix}-config-submit-btn`);
+
+    const showErr = (msg) => {
+      errorEl.textContent = msg;
+      errorEl.style.display = msg ? "block" : "none";
+    };
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showErr("");
+
+      const host = document.getElementById(`${prefix}-host`).value.trim();
+      const port = Number(document.getElementById(`${prefix}-port`).value);
+      const database = document.getElementById(`${prefix}-name`).value.trim();
+      const username = document.getElementById(`${prefix}-username`).value.trim();
+      const password = document.getElementById(`${prefix}-password`).value;
+
+      if (!host) {
+        showErr("Please enter the PostgreSQL host.");
+        return;
+      }
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        showErr("Please enter a valid port between 1 and 65535.");
+        return;
+      }
+      if (!/^[a-zA-Z0-9_-]{1,63}$/.test(database)) {
+        showErr("Database name must be 1-63 characters (letters, numbers, '-', or '_').");
+        return;
+      }
+      if (!username) {
+        showErr("Please enter the PostgreSQL username.");
+        return;
+      }
+      if (!password) {
+        showErr("Please enter the PostgreSQL password.");
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Testing & Saving...";
+      try {
+        const res = await ApiClient.updateDatabaseConfig({
+          host,
+          port,
+          database,
+          username,
+          password
+        });
+        this.showToast(res.message || "PostgreSQL database configured successfully.", "success");
+        if (onSuccess) onSuccess(res);
+      } catch (err) {
+        showErr(err.message || "Failed to connect to PostgreSQL.");
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Test & Save Database";
+      }
+    });
+  },
+
+  async renderDatabaseConfigView() {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can configure the database.", "warning");
+      return;
+    }
+
+    const container = document.getElementById("view-content");
+    container.innerHTML = `<div style="text-align:center; padding:40px;">Loading database configuration...</div>`;
+
+    let current = { dialect: "postgresql", host: "localhost", port: 5432, database: "smart_hotel_db", username: "postgres", has_password: false };
+    try {
+      current = await ApiClient.getDatabaseConfig();
+    } catch (err) {
+      this.showToast(`Could not load current database info: ${err.message}`, "warning");
+    }
+
+    container.innerHTML = `
+      <div class="card" style="max-width:640px;">
+        <div class="card-header">
+          <span class="card-title">Configure PostgreSQL Database</span>
+        </div>
+        <form id="page-db-config-form" novalidate>
+          <div style="padding:24px;">
+            ${this._buildDatabaseConfigFieldsHtml(current, "page-db")}
+          </div>
+          <div class="modal-footer">
+            <button type="submit" id="page-db-config-submit-btn" class="btn btn-primary">Test &amp; Save Database</button>
+          </div>
+        </form>
+      </div>
+    `;
+
+    this._bindDatabaseConfigForm("page-db", () => {
+      this.renderDatabaseConfigView();
+    });
+  },
+
+  async showDatabaseConfigModal() {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can configure the database.", "warning");
+      return;
+    }
+
+    const modal = document.getElementById("main-modal");
+    const container = document.getElementById("modal-container");
+    modal.style.display = "flex";
+    container.innerHTML = `
+      <div class="modal-header">
+        <h3>Configure PostgreSQL Database</h3>
+        <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+      </div>
+      <div class="modal-body" style="text-align:center; color:var(--text-muted);">
+        Loading current database configuration...
+      </div>
+    `;
+
+    let current = { dialect: "postgresql", host: "localhost", port: 5432, database: "smart_hotel_db", username: "postgres", has_password: false };
+    try {
+      current = await ApiClient.getDatabaseConfig();
+    } catch (err) {
+      this.showToast(`Could not load current database info: ${err.message}`, "warning");
+    }
+
+    container.innerHTML = `
+      <div class="modal-header">
+        <h3>Configure PostgreSQL Database</h3>
+        <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+      </div>
+      <form id="db-config-form" novalidate>
+        <div class="modal-body">
+          ${this._buildDatabaseConfigFieldsHtml(current, "db")}
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="App.closeModal()">Cancel</button>
+          <button type="submit" id="db-config-submit-btn" class="btn btn-primary">Test &amp; Save Database</button>
+        </div>
+      </form>
+    `;
+
+    this._bindDatabaseConfigForm("db", () => {
+      this.closeModal();
+      this.navigate(this.activeModule);
+    });
+  },
+
+  _formatBytes(bytes) {
+    const num = Number(bytes || 0);
+    if (num < 1024) return `${num} B`;
+    if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
+    return `${(num / (1024 * 1024)).toFixed(2)} MB`;
+  },
+
+  showChefBroadcastModal() {
+    this.openModal(`
+      <div class="modal-header">
+        <h3>Message All Chefs</h3>
+        <button class="modal-close" onclick="App.closeModal()">&times;</button>
+      </div>
+      <form id="chef-broadcast-form" style="padding:20px;">
+        <div class="form-group">
+          <label class="form-label" for="chef-msg-priority">Priority</label>
+          <select id="chef-msg-priority" class="form-control">
+            <option value="normal">Normal</option>
+            <option value="urgent">Urgent</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="chef-msg-text">Message</label>
+          <textarea id="chef-msg-text" class="form-control" rows="3" placeholder="e.g. Table 5 guest requested less spicy / Rush order for Room 204" required></textarea>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+          <button type="button" class="btn btn-outline" onclick="App.closeModal()">Cancel</button>
+          <button type="submit" id="chef-msg-submit-btn" class="btn btn-primary">Send to All Chefs</button>
+        </div>
+      </form>
+    `);
+
+    const form = document.getElementById("chef-broadcast-form");
+    form?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("chef-msg-submit-btn");
+      const message = document.getElementById("chef-msg-text").value.trim();
+      const priority = document.getElementById("chef-msg-priority").value;
+      if (!message) return;
+      btn.disabled = true;
+      btn.textContent = "Sending...";
+      try {
+        const res = await ApiClient.sendChefMessage({ message, priority });
+        this.showToast(
+          `Message sent to all chefs (${res.delivered_connections} online, ${res.total_chefs} active).`,
+          "success"
+        );
+        this.closeModal();
+      } catch (err) {
+        this.showToast(err.message || "Failed to send message to chefs.", "danger");
+        btn.disabled = false;
+        btn.textContent = "Send to All Chefs";
+      }
+    });
+  },
+
+  _formatBackupTime(isoStr) {
+    if (!isoStr) return "Not yet run";
+    const parsed = new Date(isoStr);
+    if (Number.isNaN(parsed.getTime())) return String(isoStr).replace("T", " ");
+    return parsed.toLocaleString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true
+    });
+  },
+
+  async renderDataBackupsView() {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can manage data backups.", "warning");
+      return;
+    }
+
+    const container = document.getElementById("view-content");
+    container.innerHTML = `<div style="text-align:center; padding:40px;">Loading backup status...</div>`;
+
+    let statusData = null;
+    try {
+      statusData = await ApiClient.getBackupStatus();
+    } catch (err) {
+      container.innerHTML = `<div class="card" style="padding:24px; color:var(--danger);">Failed to load backup status: ${this.escapeHtml(err.message)}</div>`;
+      return;
+    }
+
+    const lastStatusBadge = statusData.last_backup_status === "success"
+      ? `<span class="badge badge-success">Success</span>`
+      : statusData.last_backup_status === "failed"
+        ? `<span class="badge badge-danger">Failed</span>`
+        : `<span class="badge badge-warning">Never Run</span>`;
+
+    const backups = Array.isArray(statusData.backups) ? statusData.backups : [];
+    const rowsHtml = backups.length === 0
+      ? `<tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:28px;">No backups found yet. Click <b>Backup Now</b> to create your first backup.</td></tr>`
+      : backups.map((b) => `
+          <tr>
+            <td><code style="font-size:13px; color:var(--primary);">${this.escapeHtml(b.filename)}</code></td>
+            <td>${this.escapeHtml(this._formatBackupTime(b.created_at))}</td>
+            <td><span class="badge badge-neutral">${this.escapeHtml(this._formatBytes(b.size_bytes))}</span></td>
+            <td style="text-align:right; white-space:nowrap;">
+              <button type="button" class="btn btn-outline btn-sm backup-download-btn" data-filename="${this.escapeHtml(b.filename)}" style="margin-right:6px;">Download</button>
+              <button type="button" class="btn btn-danger-outline btn-sm backup-delete-btn" data-filename="${this.escapeHtml(b.filename)}">Delete</button>
+            </td>
+          </tr>
+        `).join("");
+
+    container.innerHTML = `
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(360px, 1fr)); gap:20px; align-items:stretch;">
+        <div class="card" style="display:flex; flex-direction:column;">
+          <div class="card-header" style="display:flex; justify-content:space-between; align-items:center;">
+            <span class="card-title">Backup Status &amp; Manual Run</span>
+            <button type="button" id="backup-run-now-btn" class="btn btn-primary btn-sm">Backup Now</button>
+          </div>
+          <div style="padding:20px; display:flex; flex-direction:column; justify-content:space-between; gap:16px; flex:1; font-size:14px;">
+            <div style="display:grid; gap:12px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:10px; border-bottom:1px solid var(--border-color);">
+                <span style="color:var(--text-muted);">Active Database</span>
+                <span class="badge badge-info">${this.escapeHtml(String(statusData.dialect || "").toUpperCase())}</span>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:10px; border-bottom:1px solid var(--border-color);">
+                <span style="color:var(--text-muted);">Last Backup</span>
+                <span style="display:flex; align-items:center; gap:8px;">
+                  <b>${this.escapeHtml(this._formatBackupTime(statusData.last_backup_at))}</b>
+                  ${lastStatusBadge}
+                </span>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+                <span style="color:var(--text-muted);">Latest File</span>
+                <code style="font-size:12px; word-break:break-all; text-align:right;">${this.escapeHtml(statusData.last_backup_file || "—")}</code>
+              </div>
+              ${statusData.last_backup_error ? `<div style="color:#B91C1C; background:#FEF2F2; border:1px solid #FECACA; padding:10px 12px; border-radius:var(--radius-sm); font-size:13px;">Last Error: ${this.escapeHtml(statusData.last_backup_error)}</div>` : ""}
+            </div>
+            <div style="background:#F8FAFC; border:1px solid var(--border-color); border-radius:var(--radius-sm); padding:12px 14px; color:var(--text-muted); font-size:12.5px; line-height:1.5;">
+              Backups are stored locally on the server. For extra safety against hardware failure, point the <b>Backup Folder</b> to a OneDrive-synced folder or external drive.
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Automatic Backup Schedule</span>
+          </div>
+          <form id="backup-schedule-form" style="padding:20px;">
+            <div class="form-group" style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
+              <input type="checkbox" id="backup-enabled" ${statusData.enabled ? "checked" : ""} style="width:16px; height:16px;" />
+              <label class="form-label" for="backup-enabled" style="margin:0; cursor:pointer;">Enable Automatic Scheduled Backups</label>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+              <div class="form-group">
+                <label class="form-label" for="backup-frequency">Frequency</label>
+                <select id="backup-frequency" class="form-control">
+                  <option value="daily" ${statusData.frequency === "daily" ? "selected" : ""}>Daily</option>
+                  <option value="hourly" ${statusData.frequency === "hourly" ? "selected" : ""}>Hourly</option>
+                  <option value="weekly" ${statusData.frequency === "weekly" ? "selected" : ""}>Weekly</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="backup-time">Time of Day (24h)</label>
+                <input type="time" id="backup-time" class="form-control" value="${this.escapeHtml(statusData.time_of_day || "02:00")}" required />
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 2fr; gap:12px;">
+              <div class="form-group">
+                <label class="form-label" for="backup-retention">Retention (Days)</label>
+                <input type="number" id="backup-retention" class="form-control" min="1" max="365" value="${Number(statusData.retention_days || 30)}" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="backup-dir">Backup Folder</label>
+                <input type="text" id="backup-dir" class="form-control" value="${this.escapeHtml(statusData.backup_dir || "")}" required />
+              </div>
+            </div>
+            <button type="submit" id="backup-save-schedule-btn" class="btn btn-primary">Save Schedule</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:20px;">
+        <div class="card-header" style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="card-title">Saved Backup Files (${backups.length})</span>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Filename</th>
+                <th>Created At</th>
+                <th>Size</th>
+                <th style="text-align:right;">Actions</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    const runBtn = document.getElementById("backup-run-now-btn");
+    runBtn?.addEventListener("click", async () => {
+      runBtn.disabled = true;
+      runBtn.textContent = "Backing up...";
+      try {
+        const res = await ApiClient.runBackupNow();
+        this.showToast(res.message || "Backup completed.", "success");
+        this.renderDataBackupsView();
+      } catch (err) {
+        this.showToast(err.message || "Backup failed.", "danger");
+        runBtn.disabled = false;
+        runBtn.textContent = "Backup Now";
+      }
+    });
+
+    const form = document.getElementById("backup-schedule-form");
+    form?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const saveBtn = document.getElementById("backup-save-schedule-btn");
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Saving...";
+      try {
+        await ApiClient.updateBackupConfig({
+          enabled: document.getElementById("backup-enabled").checked,
+          frequency: document.getElementById("backup-frequency").value,
+          time_of_day: document.getElementById("backup-time").value || "02:00",
+          retention_days: parseInt(document.getElementById("backup-retention").value, 10) || 30,
+          backup_dir: document.getElementById("backup-dir").value.trim()
+        });
+        this.showToast("Backup schedule saved.", "success");
+        this.renderDataBackupsView();
+      } catch (err) {
+        this.showToast(err.message || "Could not save schedule.", "danger");
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Save Schedule";
+      }
+    });
+
+    container.querySelectorAll(".backup-download-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const filename = btn.getAttribute("data-filename");
+        btn.disabled = true;
+        try {
+          await ApiClient.downloadBackupFile(filename);
+          this.showToast(`Download ready: ${filename}`, "info");
+        } catch (err) {
+          this.showToast(err.message || "Download failed.", "danger");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    container.querySelectorAll(".backup-delete-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const filename = btn.getAttribute("data-filename");
+        try {
+          await ApiClient.deleteBackupFile(filename);
+          this.showToast(`Deleted ${filename}`, "info");
+          this.renderDataBackupsView();
+        } catch (err) {
+          this.showToast(err.message || "Delete failed.", "danger");
+        }
+      });
+    });
+  },
+
+  async renderUpiSettingsView() {
+    if (!this.isAdmin()) {
+      this.showToast("Only admins can manage UPI payment settings.", "warning");
+      return;
+    }
+
+    const container = document.getElementById("view-content");
+    container.innerHTML = `<div style="text-align:center; padding:40px;">Loading UPI payment settings...</div>`;
+
+    let current = { upi_id: "", payee_name: "" };
+    try {
+      current = await ApiClient.getUpiSettings();
+    } catch (err) {
+      this.showToast(`Could not load UPI settings: ${err.message}`, "warning");
+    }
+
+    container.innerHTML = `
+      <div style="display:grid; grid-template-columns:minmax(320px, 600px) minmax(240px, 320px); gap:20px; align-items:start;">
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Merchant UPI Payment Settings</span>
+          </div>
+          <form id="upi-settings-form" novalidate>
+            <div style="padding:24px;">
+              <div style="margin-bottom:16px; padding:10px 14px; border-radius:var(--radius-sm); background:#F8FAFC; border:1px solid var(--border-color); font-size:13px; color:var(--text-muted);">
+                Active UPI ID: <b style="color:var(--primary);">${this.escapeHtml(current.upi_id || "Not configured")}</b>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="admin-upi-id">Merchant / Admin UPI ID</label>
+                <input type="text" id="admin-upi-id" class="form-control" value="${this.escapeHtml(current.upi_id || "")}" placeholder="e.g. yourname@okicici or hotel@upi" required />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" for="admin-upi-payee">Payee / Business Name <span style="font-weight:400; color:var(--text-muted);">(shown in customer's UPI app)</span></label>
+                <input type="text" id="admin-upi-payee" class="form-control" value="${this.escapeHtml(current.payee_name || "")}" placeholder="e.g. HOTEL THE WHITE PALACE" maxlength="100" />
+              </div>
+              <div id="upi-settings-error" class="auth-error" style="margin-top:12px; margin-bottom:0;"></div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" id="upi-preview-btn" class="btn btn-outline">Preview QR</button>
+              <button type="submit" id="upi-settings-submit-btn" class="btn btn-primary">Save UPI ID</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Customer QR Preview</span>
+          </div>
+          <div id="admin-upi-qr-preview" style="padding:24px; text-align:center; color:var(--text-muted); font-size:13px;">
+            Loading QR preview...
+          </div>
+        </div>
+      </div>
+    `;
+
+    const form = document.getElementById("upi-settings-form");
+    const upiInput = document.getElementById("admin-upi-id");
+    const payeeInput = document.getElementById("admin-upi-payee");
+    const errorEl = document.getElementById("upi-settings-error");
+    const previewBtn = document.getElementById("upi-preview-btn");
+    const submitBtn = document.getElementById("upi-settings-submit-btn");
+    const previewHost = document.getElementById("admin-upi-qr-preview");
+
+    const showErr = (msg) => {
+      errorEl.textContent = msg;
+      errorEl.style.display = msg ? "block" : "none";
+    };
+
+    const loadPreview = async () => {
+      const upiId = upiInput.value.trim();
+      const payeeName = payeeInput.value.trim();
+      if (!upiId || !/^[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}$/.test(upiId)) {
+        previewHost.innerHTML = `<div style="color:var(--text-muted);">Enter a valid UPI ID (e.g. <b>merchant@okicici</b>) to preview the customer QR code.</div>`;
+        return;
+      }
+      previewHost.innerHTML = `Generating sample ₹100.00 QR...`;
+      try {
+        const data = await ApiClient.getUpiQr({
+          amount: 100,
+          upi_id: upiId,
+          ...(payeeName ? { payee_name: payeeName } : {}),
+          note: "Sample Test Payment"
+        });
+        previewHost.innerHTML = `
+          <div style="display:inline-block; background:#FFFFFF; padding:10px; border-radius:10px; border:1px solid var(--border-color); margin-bottom:10px;">
+            ${data.svg}
+          </div>
+          <div style="font-size:12px; color:var(--text-muted);">
+            Payee: <b style="color:var(--primary);">${this.escapeHtml(data.payee_name)}</b><br/>
+            UPI ID: <b style="color:var(--primary);">${this.escapeHtml(data.upi_id)}</b>
+          </div>
+        `;
+      } catch (err) {
+        previewHost.innerHTML = `<div style="color:var(--danger);">${this.escapeHtml(err.message)}</div>`;
+      }
+    };
+
+    previewBtn.addEventListener("click", loadPreview);
+    loadPreview();
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showErr("");
+
+      const upiId = upiInput.value.trim();
+      const payeeName = payeeInput.value.trim();
+
+      if (!/^[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}$/.test(upiId)) {
+        showErr("Please enter a valid UPI ID (e.g. merchant@okicici).");
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Saving...";
+      try {
+        const res = await ApiClient.updateUpiSettings({
+          upi_id: upiId,
+          payee_name: payeeName || null
+        });
+        localStorage.removeItem("shs_upi_id");
+        this.showToast(res.message || "UPI ID saved successfully.", "success");
+        this.renderUpiSettingsView();
+      } catch (err) {
+        showErr(err.message || "Failed to update UPI settings.");
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Save UPI ID";
+      }
+    });
+  },
+
+  async checkLicenseBanner() {
+    try {
+      const status = await ApiClient.getLicenseStatus();
+      if (status.is_expired) {
+        this.renderLicenseExpiredLockScreen(status);
+        return;
+      }
+      const host = document.getElementById("license-alert-banner");
+      if (!host) return;
+      if (status.status === "expiring_soon") {
+        host.innerHTML = `
+          <div style="margin:12px 24px 0; padding:10px 16px; border-radius:8px; background:#FFFBEB; border:1px solid #FCD34D; color:#92400E; display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:13px; font-weight:600;">
+            <span>Software license expiring on ${this.escapeHtml(status.expiry_display)} (${status.days_remaining} day(s) left). Please contact your software provider to renew.</span>
+          </div>
+        `;
+      } else {
+        host.innerHTML = "";
+      }
+    } catch {
+      // Ignore transient network errors
+    }
+  },
+
+  renderLicenseExpiredLockScreen(status) {
+    const root = document.getElementById("root");
+    root.innerHTML = `
+      <div class="auth-screen">
+        <div class="auth-card" style="text-align:center;">
+          ${this.renderAuthHeader("Software License Expired", "This terminal is locked until the software license is renewed.")}
+          <div style="margin:16px 0; padding:14px; border-radius:var(--radius-sm); background:#FEF2F2; border:1px solid #FCA5A5; color:#991B1B; font-size:14px; font-weight:600;">
+            Last Date Expired: ${this.escapeHtml(status?.expiry_display || "31/03/2027")}
+          </div>
+          <p style="font-size:13px; color:var(--text-muted); margin-bottom:20px;">
+            Please contact your software provider to renew the license policy and reactivate the system.
+          </p>
+          <button type="button" id="lock-logout-btn" class="btn btn-primary auth-submit-btn">Return to Login</button>
+        </div>
+      </div>
+    `;
+    document.getElementById("lock-logout-btn").addEventListener("click", () => ApiClient.logout());
+  },
+
+  renderVendorOtpStep(email, loginRes) {
+    const root = document.getElementById("root");
+    const infoText = loginRes.message || `A 6-digit OTP has been sent to ${email}.`;
+
+    root.innerHTML = `
+      <div class="auth-screen">
+        <div class="auth-card">
+          ${this.renderAuthHeader("Verify Login OTP", "Enter the 6-digit verification code sent to your email.")}
+          <div class="auth-info" style="display:block; margin-bottom:14px;">${this.escapeHtml(infoText)}</div>
+          <form id="vendor-otp-form" novalidate>
+            <div class="form-group">
+              <label class="form-label" for="vendor-otp-code">6-Digit OTP</label>
+              <input type="text" id="vendor-otp-code" class="form-control" placeholder="Enter 6-digit OTP" maxlength="6" inputmode="numeric" required autocomplete="one-time-code" />
+            </div>
+            <div id="vendor-otp-error" class="auth-error"></div>
+            <button type="submit" id="vendor-otp-submit-btn" class="btn btn-primary auth-submit-btn">Verify &amp; Open Panel</button>
+          </form>
+          <div class="auth-footer-switch" style="margin-top:14px;">
+            <button type="button" class="auth-link-btn" id="vendor-otp-back-btn">Back to Login</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const form = document.getElementById("vendor-otp-form");
+    const otpInput = document.getElementById("vendor-otp-code");
+    const errEl = document.getElementById("vendor-otp-error");
+    const submitBtn = document.getElementById("vendor-otp-submit-btn");
+    otpInput.focus();
+
+    document.getElementById("vendor-otp-back-btn").addEventListener("click", () => this.renderLogin(email));
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errEl.style.display = "none";
+      const code = otpInput.value.trim();
+      if (!/^\d{6}$/.test(code)) {
+        errEl.textContent = "Please enter a valid 6-digit OTP.";
+        errEl.style.display = "block";
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Verifying...";
+      try {
+        const res = await ApiClient.verifyVendorOtp(email, code);
+        this.renderVendorRenewPanel(res.vendor_token, res.license_status);
+      } catch (err) {
+        errEl.textContent = err.message || "Invalid or expired OTP.";
+        errEl.style.display = "block";
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Verify & Open Panel";
+      }
+    });
+  },
+
+  renderVendorRenewPanel(vendorToken, initialStatus) {
+    const root = document.getElementById("root");
+    root.innerHTML = `
+      <div class="auth-screen">
+        <div class="auth-card" style="max-width:520px;">
+          ${this.renderAuthHeader("License Renewal Panel", "Manage software validity and renewal policy.")}
+
+          <form id="vendor-renew-form" novalidate>
+            <div id="vendor-license-summary" style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:16px;"></div>
+
+            <div class="form-group">
+              <label class="form-label" for="vendor-renew-duration">Renewal Policy</label>
+              <select id="vendor-renew-duration" class="form-control">
+                <option value="12" selected>Extend by 1 Year (12 Months)</option>
+                <option value="6">Extend by 6 Months</option>
+                <option value="24">Extend by 2 Years (24 Months)</option>
+                <option value="custom">Set Custom Last Date</option>
+              </select>
+            </div>
+
+            <div class="form-group" id="vendor-custom-date-group" style="display:none;">
+              <label class="form-label" for="vendor-custom-date">New Last Date</label>
+              <input type="date" id="vendor-custom-date" class="form-control" />
+            </div>
+
+            <div id="vendor-renew-error" class="auth-error"></div>
+            <div id="vendor-renew-success" class="auth-success"></div>
+            <button type="submit" id="vendor-renew-submit-btn" class="btn btn-primary auth-submit-btn">Update &amp; Renew License</button>
+          </form>
+
+          <div class="auth-footer-switch" style="margin-top:16px;">
+            <button type="button" class="auth-link-btn" id="vendor-back-btn">Back to Login</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const renewForm = document.getElementById("vendor-renew-form");
+    const summaryEl = document.getElementById("vendor-license-summary");
+    const durationSelect = document.getElementById("vendor-renew-duration");
+    const customGroup = document.getElementById("vendor-custom-date-group");
+    const customDateInput = document.getElementById("vendor-custom-date");
+    const renewErr = document.getElementById("vendor-renew-error");
+    const renewSuccess = document.getElementById("vendor-renew-success");
+    const renewBtn = document.getElementById("vendor-renew-submit-btn");
+
+    const renderSummary = (license) => {
+      const badgeColor = license.is_expired ? "var(--danger)" : (license.status === "expiring_soon" ? "#D97706" : "var(--success)");
+      const statusLabel = license.is_expired ? "EXPIRED" : (license.status === "expiring_soon" ? "EXPIRING SOON" : "ACTIVE");
+      summaryEl.innerHTML = `
+        <div style="padding:12px 14px; border-radius:var(--radius-sm); background:#F8FAFC; border:1px solid var(--border-color);">
+          <div style="font-size:12px; color:var(--text-muted); margin-bottom:4px;">Current Last Date</div>
+          <div style="font-size:17px; font-weight:700; color:var(--primary);">${this.escapeHtml(license.expiry_display)}</div>
+        </div>
+        <div style="padding:12px 14px; border-radius:var(--radius-sm); background:#F8FAFC; border:1px solid var(--border-color);">
+          <div style="font-size:12px; color:var(--text-muted); margin-bottom:4px;">Policy Status</div>
+          <div style="font-size:15px; font-weight:700; color:${badgeColor};">${statusLabel} (${license.days_remaining}d)</div>
+        </div>
+      `;
+      customDateInput.value = license.expiry_date || "2027-03-31";
+    };
+
+    renderSummary(initialStatus || { expiry_date: "2027-03-31", expiry_display: "31/03/2027", status: "active", is_expired: false, days_remaining: 0 });
+
+    durationSelect.addEventListener("change", () => {
+      customGroup.style.display = durationSelect.value === "custom" ? "block" : "none";
+    });
+
+    document.getElementById("vendor-back-btn").addEventListener("click", () => {
+      window.location.hash = "";
+      this.renderLogin();
+    });
+
+    renewForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      renewErr.style.display = "none";
+      renewSuccess.style.display = "none";
+
+      const mode = durationSelect.value;
+      const payload = {};
+      if (mode === "custom") {
+        const picked = customDateInput.value.trim();
+        if (!picked) {
+          renewErr.textContent = "Please select a new last date.";
+          renewErr.style.display = "block";
+          return;
+        }
+        payload.new_expiry_date = picked;
+      } else {
+        payload.extend_months = Number(mode);
+      }
+
+      renewBtn.disabled = true;
+      renewBtn.textContent = "Updating...";
+      try {
+        const updated = await ApiClient.renewVendorLicense(payload, vendorToken);
+        renderSummary(updated);
+        renewSuccess.textContent = updated.message || "License renewed successfully.";
+        renewSuccess.style.display = "block";
+      } catch (err) {
+        renewErr.textContent = err.message || "Failed to renew license.";
+        renewErr.style.display = "block";
+      } finally {
+        renewBtn.disabled = false;
+        renewBtn.textContent = "Update & Renew License";
+      }
+    });
   },
 
   showToast(message, type = "info") {

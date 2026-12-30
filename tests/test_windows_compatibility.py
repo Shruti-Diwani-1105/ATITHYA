@@ -102,7 +102,7 @@ def test_pyinstaller_command_for_windows():
     joined = " ".join(cmd)
 
     assert "--windowed" in cmd
-    assert "Smart Hotel System" in cmd
+    assert "ATITHYA" in cmd
     assert "--collect-submodules" in cmd and "backend" in cmd
     assert any(arg.startswith("--add-data=") and ";desktop/frontend" in arg for arg in cmd)
     assert any(arg.startswith("--add-data=") and ";desktop/assets" in arg for arg in cmd)

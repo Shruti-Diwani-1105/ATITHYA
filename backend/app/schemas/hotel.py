@@ -16,11 +16,28 @@ class RoomCategoryBase(BaseModel):
 class RoomCategoryCreate(RoomCategoryBase):
     pass
 
+class RoomCategoryUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    base_price_paise: Optional[int] = Field(default=None, ge=0)
+    tax_rate_percent: Optional[float] = Field(default=None, ge=0, le=100)
+
 class RoomCategoryResponse(RoomCategoryBase):
     id: str
 
     class Config:
         from_attributes = True
+
+
+class HotelFloorCreate(BaseModel):
+    floor_number: int = Field(..., ge=0, le=200)
+    label: Optional[str] = None
+
+
+class HotelFloorResponse(BaseModel):
+    floor_number: int
+    label: Optional[str] = None
+    room_count: int = 0
 
 class RoomBase(BaseModel):
     room_number: str
@@ -32,6 +49,11 @@ class RoomBase(BaseModel):
 
 class RoomCreate(RoomBase):
     pass
+
+class RoomUpdate(BaseModel):
+    category_id: Optional[str] = None
+    floor: Optional[int] = None
+    notes: Optional[str] = None
 
 class RoomResponse(RoomBase):
     id: str

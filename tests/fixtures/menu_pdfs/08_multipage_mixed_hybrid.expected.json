@@ -1,0 +1,11 @@
+{
+  "duplicate_group_names": [
+    "Paneer Tikka",
+    "PANEER TIKKA",
+    "Paneer-Tikka"
+  ],
+  "non_duplicate_names": [
+    "Paneer Malai Tikka",
+    "Paneer Achari Tikka"
+  ]
+}

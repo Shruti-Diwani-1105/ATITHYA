@@ -1,0 +1,38 @@
+{
+  "categories": [
+    {
+      "name": "Starters",
+      "items": [
+        {
+          "name": "Paneer Tikka",
+          "price": 220.0
+        },
+        {
+          "name": "Hara Bhara Kebab",
+          "price": 180.0
+        },
+        {
+          "name": "Veg Manchurian",
+          "price": 190.0
+        }
+      ]
+    },
+    {
+      "name": "Main Course",
+      "items": [
+        {
+          "name": "Paneer Butter Masala",
+          "price": 280.0
+        },
+        {
+          "name": "Dal Makhani",
+          "price": 240.0
+        },
+        {
+          "name": "Butter Roti",
+          "price": 35.0
+        }
+      ]
+    }
+  ]
+}

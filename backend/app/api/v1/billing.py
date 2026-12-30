@@ -1,13 +1,19 @@
+import re
+import textwrap
 import uuid
 from datetime import date, datetime, timezone
 from typing import Dict, List, Optional
+from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query
+from reportlab.graphics import renderSVG
+from reportlab.graphics.barcode import qr
+from reportlab.graphics.shapes import Drawing
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 from backend.app.config import settings
 from backend.app.database.session import get_db
 from backend.app.models.billing import Invoice, InvoiceItem, Payment, TaxConfiguration
-from backend.app.models.hotel import RoomBooking, Customer, Room, RoomCategory
+from backend.app.models.hotel import Customer
 from backend.app.models.restaurant import Order, Table, MenuItem
 from backend.app.models.user import User
 from backend.app.schemas.billing import (
@@ -31,9 +37,7 @@ def serialize_invoice(
     db: Session,
     orders_by_id: Optional[Dict[str, Order]] = None,
 ) -> dict:
-    """Serialize an Invoice with customer, room/table, items, and payment metadata."""
-    booking = inv.room_booking
-    room = booking.room if booking else None
+    """Serialize an Invoice with customer, table, items, and payment metadata."""
     order = None
     if inv.order_id:
         if orders_by_id is not None:
@@ -52,15 +56,15 @@ def serialize_invoice(
         "customer_id": inv.customer_id,
         "customer_name": inv.customer.name if inv.customer else None,
         "customer_phone": inv.customer.phone if inv.customer else None,
-        "room_booking_id": inv.room_booking_id,
+        "room_booking_id": None,
         "order_id": inv.order_id,
-        "bill_type": "hotel_folio" if inv.room_booking_id else "restaurant",
-        "room_id": room.id if room else None,
-        "room_number": room.room_number if room else None,
+        "bill_type": "restaurant",
+        "room_id": None,
+        "room_number": None,
         "table_id": order.table_id if order else None,
         "table_number": order.table.table_number if order and order.table else None,
         "order_number": order.order_number if order else None,
-        "booking_code": booking.booking_code if booking else None,
+        "booking_code": None,
         "created_by_name": inv.created_by.full_name if inv.created_by else None,
         "notes": inv.notes,
         "subtotal_paise": inv.subtotal_paise,
@@ -110,28 +114,14 @@ def list_invoices(
         .outerjoin(Customer, Invoice.customer_id == Customer.id)
         .options(
             joinedload(Invoice.customer),
-            joinedload(Invoice.room_booking).joinedload(RoomBooking.room),
             joinedload(Invoice.created_by),
             joinedload(Invoice.items),
             joinedload(Invoice.payments).joinedload(Payment.received_by),
         )
     )
 
-    user_role = current_user.role.name.lower() if current_user.role else ""
-    if user_role == "receptionist":
-        effective_bill_type = "hotel_folio"
-    elif user_role == "cashier":
-        effective_bill_type = "restaurant"
-    else:
-        effective_bill_type = bill_type
-
     if payment_status:
         query = query.filter(Invoice.payment_status == payment_status.strip().lower())
-
-    if effective_bill_type == "hotel_folio":
-        query = query.filter(Invoice.room_booking_id.isnot(None))
-    elif effective_bill_type == "restaurant":
-        query = query.filter(Invoice.room_booking_id.is_(None))
 
     if start_date:
         query = query.filter(Invoice.created_at >= datetime.combine(start_date, datetime.min.time()))
@@ -175,7 +165,6 @@ def get_invoice_detail(
         db.query(Invoice)
         .options(
             joinedload(Invoice.customer),
-            joinedload(Invoice.room_booking).joinedload(RoomBooking.room),
             joinedload(Invoice.created_by),
             joinedload(Invoice.items),
             joinedload(Invoice.payments).joinedload(Payment.received_by),
@@ -186,23 +175,43 @@ def get_invoice_detail(
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    user_role = current_user.role.name.lower() if current_user.role else ""
-    if user_role == "receptionist" and not inv.room_booking_id:
-        raise HTTPException(status_code=403, detail="Receptionists can only view room bills")
-    if user_role == "cashier" and inv.room_booking_id:
-        raise HTTPException(status_code=403, detail="Cashiers can only view food bills")
-
     return serialize_invoice(inv, db)
+
+
+def _complete_order_and_update_table(db: Session, order: Optional[Order]) -> None:
+    """Mark an order completed, clear bill_requested, and refresh its table status."""
+    if not order:
+        return
+    order.status = "completed"
+    order.bill_requested = False
+    if order.table:
+        other_active = db.query(Order).filter(
+            Order.table_id == order.table_id,
+            Order.id != order.id,
+            Order.status.in_(["new", "accepted", "preparing", "ready", "served"])
+        ).first()
+        if not other_active:
+            order.table.status = "available"
+            order.table.occupied_since = None
+        elif other_active.bill_requested:
+            order.table.status = "waiting_bill"
+        else:
+            order.table.status = "occupied"
 
 
 @router.get("/bill-requests", response_model=List[OrderResponse], dependencies=[Depends(RequireRoles(["cashier", "admin"]))])
 def list_transferred_bill_requests(db: Session = Depends(get_db)):
     """Return active orders whose bills have been requested by waiters and transferred to the cashier."""
+    paid_order_ids = (
+        db.query(Invoice.order_id)
+        .filter(Invoice.order_id.isnot(None), Invoice.payment_status == "paid")
+    )
     orders = (
         db.query(Order)
         .filter(
             Order.bill_requested == True,
             Order.status.notin_(["completed", "cancelled"]),
+            ~Order.id.in_(paid_order_ids),
         )
         .order_by(Order.bill_requested_at.asc(), Order.created_at.asc())
         .all()
@@ -212,13 +221,9 @@ def list_transferred_bill_requests(db: Session = Depends(get_db)):
 @router.get("/preview", response_model=BillingPreviewResponse)
 def get_billing_preview(
     table_id: Optional[str] = None,
-    room_booking_id: Optional[str] = None,
     order_id: Optional[str] = None,
     db: Session = Depends(get_db)
 ):
-    if room_booking_id:
-        return BillingCalculatorService.compile_folio_preview(db, room_booking_id)
-    
     if table_id:
         # Find active order for table
         active_order = db.query(Order).filter(
@@ -234,29 +239,13 @@ def get_billing_preview(
 
     raise HTTPException(status_code=400, detail="Provide table_id, room_booking_id, or order_id")
 
-@router.post("/invoices", response_model=InvoiceResponse, dependencies=[Depends(RequireRoles(["cashier", "receptionist", "admin"]))])
+@router.post("/invoices", response_model=InvoiceResponse, dependencies=[Depends(RequireRoles(["cashier", "admin"]))])
 async def create_invoice(
     payload: InvoiceCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    user_role = current_user.role.name.lower() if current_user.role else ""
-    if user_role == "receptionist" and (not payload.room_booking_id or payload.order_id):
-        raise HTTPException(
-            status_code=403,
-            detail="Receptionists can only generate checkout invoices for room bookings"
-        )
-
-    if payload.room_booking_id:
-        existing_booking_inv = db.query(Invoice).filter(Invoice.room_booking_id == payload.room_booking_id).first()
-        if existing_booking_inv:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invoice {existing_booking_inv.invoice_number} already generated for this room booking"
-            )
-        preview = BillingCalculatorService.compile_folio_preview(db, payload.room_booking_id)
-        customer_id = preview["customer_id"]
-    elif payload.order_id:
+    if payload.order_id:
         existing_inv = db.query(Invoice).filter(Invoice.order_id == payload.order_id).first()
         if existing_inv:
             raise HTTPException(
@@ -266,7 +255,38 @@ async def create_invoice(
         preview = BillingCalculatorService.compile_order_preview(db, payload.order_id)
         customer_id = preview["customer_id"]
     else:
-        raise HTTPException(status_code=400, detail="Provide room_booking_id or order_id to generate invoice")
+        raise HTTPException(status_code=400, detail="Provide order_id to generate invoice")
+
+    if not customer_id and payload.order_id:
+        guest_name = (payload.customer_name or "").strip()
+        guest_phone = (payload.customer_phone or "").strip()
+        if guest_phone:
+            cust = db.query(Customer).filter(Customer.phone == guest_phone).first()
+            if not cust:
+                cust = Customer(
+                    name=guest_name or "Walk-in Guest",
+                    phone=guest_phone,
+                    customer_type="regular",
+                )
+                db.add(cust)
+                db.flush()
+            elif guest_name and cust.name == "Walk-in Guest":
+                cust.name = guest_name
+            customer_id = cust.id
+        elif guest_name:
+            cust = Customer(
+                name=guest_name,
+                phone="Walk-in",
+                customer_type="regular",
+            )
+            db.add(cust)
+            db.flush()
+            customer_id = cust.id
+
+        if customer_id:
+            ord_obj = db.query(Order).filter(Order.id == payload.order_id).first()
+            if ord_obj and not ord_obj.customer_id:
+                ord_obj.customer_id = customer_id
 
     if not customer_id:
         # Default customer if none assigned
@@ -282,7 +302,6 @@ async def create_invoice(
     inv = Invoice(
         invoice_number=generate_invoice_number(),
         customer_id=customer_id,
-        room_booking_id=payload.room_booking_id,
         order_id=payload.order_id,
         subtotal_paise=preview["subtotal_paise"],
         discount_paise=discount,
@@ -321,44 +340,7 @@ async def create_invoice(
     # If linked to order, mark order completed, clear bill request, and update table status
     if payload.order_id:
         order = db.query(Order).filter(Order.id == payload.order_id).first()
-        if order:
-            order.status = "completed"
-            order.bill_requested = False
-            if order.table:
-                other_active = db.query(Order).filter(
-                    Order.table_id == order.table_id,
-                    Order.id != order.id,
-                    Order.status.in_(["new", "accepted", "preparing", "ready", "served"])
-                ).first()
-                if not other_active:
-                    order.table.status = "available"
-                elif other_active.bill_requested:
-                    order.table.status = "waiting_bill"
-                else:
-                    order.table.status = "occupied"
-
-    # If linked to room booking checkout
-    checked_out_room_id = None
-    checked_out_room_status = None
-    if payload.room_booking_id:
-        booking = db.query(RoomBooking).filter(RoomBooking.id == payload.room_booking_id).first()
-        if booking:
-            booking.status = "checked_out"
-            booking.actual_check_out_time = datetime.now(timezone.utc)
-            if booking.room:
-                target_status = (payload.room_status_after_checkout or "cleaning").strip().lower()
-                if target_status not in ("available", "cleaning"):
-                    target_status = "cleaning"
-                booking.room.status = target_status
-                checked_out_room_id = booking.room.id
-                checked_out_room_status = target_status
-            room_orders = db.query(Order).filter(
-                Order.room_booking_id == booking.id,
-                Order.status.notin_(["completed", "cancelled"])
-            ).all()
-            for ro in room_orders:
-                ro.status = "completed"
-                ro.bill_requested = False
+        _complete_order_and_update_table(db, order)
 
     db.commit()
     db.refresh(inv)
@@ -368,9 +350,6 @@ async def create_invoice(
         "invoice_number": inv.invoice_number,
         "net_payable_paise": inv.net_payable_paise,
         "order_id": inv.order_id,
-        "room_booking_id": inv.room_booking_id,
-        "room_id": checked_out_room_id,
-        "room_status": checked_out_room_status
     }, channel="billing")
 
     return serialize_invoice(inv, db)
@@ -411,6 +390,9 @@ async def record_payment(
         invoice.balance_amount_paise = max(0, invoice.net_payable_paise - invoice.paid_amount_paise)
         if invoice.balance_amount_paise == 0:
             invoice.payment_status = "paid"
+            if invoice.order_id:
+                order = db.query(Order).filter(Order.id == invoice.order_id).first()
+                _complete_order_and_update_table(db, order)
         else:
             invoice.payment_status = "partial"
 
@@ -431,58 +413,106 @@ async def record_payment(
 @router.get("/invoices/{invoice_id}/receipt-text")
 def get_thermal_receipt_text(invoice_id: str, db: Session = Depends(get_db)):
     """Generate ready-to-print formatted ESC/POS 80mm plaintext thermal receipt."""
-    inv = db.query(Invoice).filter(Invoice.id == invoice_id).first()
+    inv = (
+        db.query(Invoice)
+        .options(
+            joinedload(Invoice.customer),
+            joinedload(Invoice.created_by),
+            joinedload(Invoice.items),
+        )
+        .filter(Invoice.id == invoice_id)
+        .first()
+    )
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    sep = "=" * 42
-    thin_sep = "-" * 42
+    order = (
+        db.query(Order)
+        .options(joinedload(Order.table))
+        .filter(Order.id == inv.order_id)
+        .first()
+        if inv.order_id
+        else None
+    )
+
+    width = 42
+    thin_sep = "-" * width
+    customer_name = (
+        inv.customer.name
+        if inv.customer and inv.customer.name and inv.customer.name != "Walk-in Guest"
+        else ""
+    )
+    date_str = f"Date: {inv.created_at.strftime('%d/%m/%y')}"
+    time_str = inv.created_at.strftime("%H:%M")
+    order_label = (
+        f"Dine In: {order.table.table_number}"
+        if order and order.table
+        else (order.order_type.replace("_", " ").title() if order else "")
+    )
+    cashier_raw = (
+        inv.created_by.full_name.split()[0]
+        if inv.created_by and inv.created_by.full_name
+        else (inv.created_by.username if inv.created_by else "CASHIER")
+    ).upper()
+    cashier_str = f"Cashier: {cashier_raw}"
+    bill_str = f"Bill No.: {inv.invoice_number}"
+
     lines = [
-        " SMART HOTEL SYSTEM ".center(42),
-        " 108 Royal Heritage Blvd, New Delhi ".center(42),
-        f" GSTIN: 07AAAAA0000A1Z5 ".center(42),
-        f" Ph: +91 98765 43210 ".center(42),
-        sep,
-        f"TAX INVOICE: {inv.invoice_number}",
-        f"Date: {inv.created_at.strftime('%d-%b-%Y %I:%M %p')}",
-        f"Customer: {inv.customer.name if inv.customer else 'Guest'}",
+        "Hotel the white palace".center(width),
+        "Village - Dayapar, tehsil- Lakhpat,".center(width),
+        "Dist - Kutchh Phone:".center(width),
+        "GST- 24AARFH6246A1Z1".center(width),
+        "FSSAI- 20726013001201".center(width),
         thin_sep,
-        f"{'Item':<24} {'Qty':>4} {'Total':>12}",
-        thin_sep
+        f"Name: {customer_name}".rstrip(),
+        thin_sep,
+        f"{date_str:<21}{order_label:>21}",
+        time_str,
+        f"{cashier_str:<21}{bill_str:>21}",
+        thin_sep,
+        f"{'Item':<19} {'Qty.':>4} {'Price':>8} {'Amount':>8}",
+        thin_sep,
     ]
 
     for item in inv.items:
-        desc = item.description[:23]
-        total_str = f"₹{item.total_paise / 100:.2f}"
-        lines.append(f"{desc:<24} {int(item.quantity):>4} {total_str:>12}")
+        clean_name = re.sub(r"\s+x\s+\d+(?:\.\d+)?$", "", (item.description or "").strip())
+        wrapped = textwrap.wrap(clean_name, width=19) or [clean_name[:19]]
+        qty_str = str(int(item.quantity)) if float(item.quantity).is_integer() else f"{item.quantity:g}"
+        price_str = f"{item.unit_price_paise / 100:.2f}"
+        amt_str = f"{(item.unit_price_paise * item.quantity) / 100:.2f}"
+        lines.append(f"{wrapped[0]:<19} {qty_str:>4} {price_str:>8} {amt_str:>8}")
+        for cont in wrapped[1:]:
+            lines.append(cont)
+
+    total_qty = sum(item.quantity for item in inv.items)
+    total_qty_str = str(int(total_qty)) if float(total_qty).is_integer() else f"{total_qty:g}"
+    left_qty = f"Total Qty: {total_qty_str}"
+    right_sub = f"Sub Total {inv.subtotal_paise / 100:>8.2f}"
 
     tax_rates = {float(item.tax_rate_percent) for item in inv.items if item.tax_rate_percent}
-    if len(tax_rates) == 1:
-        half_rate = next(iter(tax_rates)) / 2
-        rate_suffix = f" ({half_rate:g}%)"
-    else:
-        rate_suffix = ""
+    half_rate = (next(iter(tax_rates)) / 2) if len(tax_rates) == 1 else 2.5
 
     lines.extend([
         thin_sep,
-        f"{'Subtotal:':<28} {f'₹{inv.subtotal_paise / 100:.2f}':>13}",
-        f"{f'CGST{rate_suffix}:':<28} {f'₹{inv.cgst_paise / 100:.2f}':>13}",
-        f"{f'SGST{rate_suffix}:':<28} {f'₹{inv.sgst_paise / 100:.2f}':>13}",
+        f"{left_qty:<22}{right_sub:>20}",
+        f"{f'CGST@{half_rate:g}':<18} {f'{half_rate:g}%':>6} {inv.cgst_paise / 100:>16.2f}",
+        f"{f'SGST@{half_rate:g}':<18} {f'{half_rate:g}%':>6} {inv.sgst_paise / 100:>16.2f}",
     ])
 
     if inv.discount_paise > 0:
-        lines.append(f"{'Discount:':<28} {f'-₹{inv.discount_paise / 100:.2f}':>13}")
-    if inv.advance_adjusted_paise > 0:
-        lines.append(f"{'Advance Paid:':<28} {f'-₹{inv.advance_adjusted_paise / 100:.2f}':>13}")
+        lines.append(f"{'Discount':>32} {f'-{inv.discount_paise / 100:.2f}':>9}")
+
+    round_off_val = (inv.round_off_paise or 0) / 100.0
+    grand_str = f"₹ {inv.net_payable_paise / 100:.2f}"
+    status_label = "Paid" if inv.payment_status == "paid" else "Not Paid"
 
     lines.extend([
-        sep,
-        f"{'TOTAL PAYABLE:':<26} {f'₹{inv.net_payable_paise / 100:.2f}':>15}",
-        f"{'Paid Amount:':<28} {f'₹{inv.paid_amount_paise / 100:.2f}':>13}",
-        f"{'Balance Due:':<28} {f'₹{inv.balance_amount_paise / 100:.2f}':>13}",
-        sep,
-        " THANK YOU FOR VISITING! ".center(42),
-        " HAVE A PLEASANT DAY ".center(42)
+        thin_sep,
+        f"{'Round off':>32} {round_off_val:>9.2f}",
+        f"{'Grand Total ' + grand_str:>42}",
+        thin_sep,
+        status_label,
+        "Thanks".center(width),
     ])
 
     return {"receipt_text": "\n".join(lines)}
@@ -518,15 +548,49 @@ def _build_gst_settings_response(db: Session) -> GstSettingsResponse:
 
     menu_items = db.query(MenuItem.tax_rate_percent).all()
     menu_gst_rates = sorted({float(r[0]) for r in menu_items if r[0] is not None})
-    room_categories = db.query(RoomCategory).order_by(RoomCategory.base_price_paise).all()
 
     return GstSettingsResponse(
         restaurant_gst_rate=restaurant_gst,
         hotel_room_gst_rate=hotel_gst,
         menu_items_count=len(menu_items),
         menu_gst_rates=menu_gst_rates,
-        room_categories=room_categories
+        room_categories=[]
     )
+
+
+@router.get("/upi-qr", dependencies=[Depends(RequireRoles(["cashier", "receptionist", "admin"]))])
+def get_upi_qr(
+    amount: float = Query(..., gt=0, description="Net payable amount in INR"),
+    upi_id: Optional[str] = Query(None, description="Optional override UPI VPA"),
+    payee_name: Optional[str] = Query(None, description="Optional override payee name"),
+    note: Optional[str] = Query(None, description="Optional transaction note"),
+):
+    """Generate an NPCI UPI deep-link QR code SVG pre-filled with the payable amount."""
+    pa = (upi_id or settings.UPI_ID or "").strip()
+    if not pa or "@" not in pa:
+        raise HTTPException(status_code=400, detail="Valid UPI ID (e.g. merchant@upi) is required")
+    pn = (payee_name or settings.UPI_PAYEE_NAME or "HOTEL THE WHITE PALACE").strip()
+    tn = (note or "Bill Payment").strip()
+    am_str = f"{amount:.2f}"
+    upi_uri = f"upi://pay?pa={quote(pa, safe='@._-')}&pn={quote(pn)}&am={am_str}&cu=INR&tn={quote(tn)}"
+
+    widget = qr.QrCodeWidget(upi_uri)
+    bounds = widget.getBounds()
+    width = bounds[2] - bounds[0]
+    height = bounds[3] - bounds[1]
+    size = 180.0
+    drawing = Drawing(size, size, transform=[size / width, 0, 0, size / height, 0, 0])
+    drawing.add(widget)
+    svg_raw = renderSVG.drawToString(drawing)
+    svg_str = svg_raw.decode("utf-8") if isinstance(svg_raw, bytes) else str(svg_raw)
+
+    return {
+        "upi_uri": upi_uri,
+        "upi_id": pa,
+        "payee_name": pn,
+        "amount": am_str,
+        "svg": svg_str,
+    }
 
 
 @router.get("/gst-settings", response_model=GstSettingsResponse, dependencies=[Depends(RequireRoles(["admin"]))])
@@ -543,15 +607,6 @@ def update_gst_settings(payload: GstSettingsUpdate, db: Session = Depends(get_db
 
     if payload.hotel_room_gst_rate is not None:
         _upsert_tax_rate_setting(db, "HOTEL_ROOM_GST", payload.hotel_room_gst_rate)
-        if payload.apply_to_all_room_categories:
-            db.query(RoomCategory).update({RoomCategory.tax_rate_percent: float(payload.hotel_room_gst_rate)})
-
-    if payload.room_category_rates:
-        for cat_update in payload.room_category_rates:
-            cat = db.query(RoomCategory).filter(RoomCategory.id == cat_update.id).first()
-            if not cat:
-                raise HTTPException(status_code=404, detail=f"Room category {cat_update.id} not found")
-            cat.tax_rate_percent = float(cat_update.tax_rate_percent)
 
     db.commit()
     return _build_gst_settings_response(db)

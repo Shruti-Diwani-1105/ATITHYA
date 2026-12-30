@@ -5,7 +5,6 @@ from sqlalchemy import func
 from backend.app.database.session import get_db
 from backend.app.models.billing import Invoice, Payment
 from backend.app.models.restaurant import Order, MenuItem, FoodCategory
-from backend.app.models.hotel import Room, RoomBooking
 from backend.app.models.staff_expense import Expense
 from backend.app.schemas.dashboard import (
     DashboardMetricsResponse, DashboardChartsResponse, ChartDataPoint
@@ -22,9 +21,9 @@ def get_dashboard_metrics(db: Session = Depends(get_db)):
     today_invoices = db.query(Invoice).filter(Invoice.created_at >= today_start).all()
     total_rev_today = sum(inv.total_paise for inv in today_invoices)
 
-    # Restaurant vs Hotel revenue
-    rest_rev = sum(inv.total_paise for inv in today_invoices if inv.order_id is not None and inv.room_booking_id is None)
-    hotel_rev = sum(inv.total_paise for inv in today_invoices if inv.room_booking_id is not None)
+    # Restaurant revenue
+    rest_rev = sum(inv.total_paise for inv in today_invoices if inv.order_id is not None)
+    hotel_rev = 0
 
     # Orders count
     total_orders = db.query(Order).filter(Order.created_at >= today_start).count()
@@ -34,12 +33,11 @@ def get_dashboard_metrics(db: Session = Depends(get_db)):
         Order.status.in_(["new", "accepted", "preparing", "ready", "served"])
     ).count()
 
-    # Rooms
-    total_rooms = db.query(Room).count() or 1
-    occupied_rooms = db.query(Room).filter(Room.status == "occupied").count()
-    available_rooms = db.query(Room).filter(Room.status == "available").count()
-    reserved_rooms = db.query(Room).filter(Room.status == "reserved").count()
-    occupancy_rate = round((occupied_rooms / total_rooms) * 100, 1)
+    # Room metrics (room tables removed)
+    occupied_rooms = 0
+    available_rooms = 0
+    reserved_rooms = 0
+    occupancy_rate = 0.0
 
     # Today's Expenses
     expenses = db.query(Expense).filter(Expense.expense_date >= today_start).all()
@@ -85,27 +83,37 @@ def get_dashboard_charts(db: Session = Depends(get_db)):
 
     # Revenue distribution: Restaurant vs Hotel
     all_invoices = db.query(Invoice).all()
-    rest_tot = sum(inv.total_paise for inv in all_invoices if inv.order_id and not inv.room_booking_id) / 100.0
-    hotel_tot = sum(inv.total_paise for inv in all_invoices if inv.room_booking_id) / 100.0
+    rest_tot = sum(inv.total_paise for inv in all_invoices if inv.order_id) / 100.0
+    hotel_tot = 0.0
     if rest_tot == 0 and hotel_tot == 0:
-        rest_tot, hotel_tot = 54000.0, 96000.0
+        rest_tot, hotel_tot = 54000.0, 0.0
 
     rev_dist = [
         ChartDataPoint(label="Restaurant Sales", value=float(rest_tot)),
         ChartDataPoint(label="Hotel Accommodation", value=float(hotel_tot))
     ]
 
-    # Payment Methods Breakdown
-    payments = db.query(Payment).all()
+    # Payment Methods Breakdown (live database aggregation)
+    payment_rows = (
+        db.query(Payment.payment_method, func.sum(Payment.amount_paise))
+        .group_by(Payment.payment_method)
+        .all()
+    )
     method_sums = {}
-    for p in payments:
-        method = p.payment_method.replace("_", " ").upper()
-        method_sums[method] = method_sums.get(method, 0) + (p.amount_paise / 100.0)
+    for raw_method, total_paise in payment_rows:
+        normalized_method = (raw_method or "other").strip().lower()
+        if normalized_method == "bank_transfer":
+            continue
+        amount_rupees = float(total_paise or 0) / 100.0
+        if amount_rupees <= 0:
+            continue
+        method = normalized_method.replace("_", " ").upper()
+        method_sums[method] = method_sums.get(method, 0.0) + amount_rupees
 
-    if not method_sums:
-        method_sums = {"UPI": 65000.0, "CARD": 45000.0, "CASH": 28000.0}
-
-    payment_points = [ChartDataPoint(label=k, value=float(v)) for k, v in method_sums.items()]
+    payment_points = [
+        ChartDataPoint(label=k, value=float(v))
+        for k, v in sorted(method_sums.items(), key=lambda item: item[1], reverse=True)
+    ]
 
     # Food Category Sales
     categories = db.query(FoodCategory).all()

@@ -1,15 +1,23 @@
+from collections import deque
 from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from backend.app.database.session import get_db
 from backend.app.models.kitchen import KitchenOrderItem, KitchenStation
 from backend.app.models.restaurant import Order, OrderItem
-from backend.app.models.user import User
+from backend.app.models.user import Role, User
 from backend.app.api.deps import get_current_user, RequireRoles
 from backend.app.sockets.connection_manager import manager
 
 router = APIRouter(prefix="/kitchen", tags=["Kitchen Display System (KDS)"])
+_recent_chef_messages: deque = deque(maxlen=25)
+
+
+class ChefMessageIn(BaseModel):
+    message: str = Field(..., min_length=1, max_length=500)
+    priority: str = Field(default="normal")
 
 @router.get("/stations")
 def list_stations(db: Session = Depends(get_db)):
@@ -42,7 +50,7 @@ def get_kitchen_tickets(
             "order_number": ord_obj.order_number,
             "order_type": ord_obj.order_type,
             "table_number": ord_obj.table.table_number if ord_obj.table else None,
-            "room_number": ord_obj.room_booking.room.room_number if ord_obj.room_booking and ord_obj.room_booking.room else None,
+            "room_number": None,
             "waiter_name": ord_obj.waiter.full_name if ord_obj.waiter else "Waiter",
             "food_item_name": oi.menu_item.name if oi.menu_item else "Item",
             "quantity": oi.quantity,
@@ -84,7 +92,7 @@ async def update_kitchen_item_status(
     all_ready = all(itm.item_status == "ready" for itm in all_order_items)
     food_item_name = ki.order_item.menu_item.name if ki.order_item and ki.order_item.menu_item else "Dish"
     table_number = order.table.table_number if order.table else None
-    room_number = order.room_booking.room.room_number if order.room_booking and order.room_booking.room else None
+    room_number = None
 
     if all_ready:
         order.status = "ready"
@@ -145,3 +153,82 @@ async def update_kitchen_item_status(
         "order_number": order.order_number,
         "all_order_items_ready": all_ready
     }
+
+
+@router.get("/messages")
+def get_chef_messages(
+    _role=Depends(RequireRoles(["chef", "waiter", "receptionist", "cashier", "admin"]))
+):
+    """Return recent announcements sent to all chefs."""
+    return list(_recent_chef_messages)
+
+
+async def send_chef_announcement(
+    db: Session,
+    message: str,
+    sender: User,
+    priority: str = "normal",
+    order_number: Optional[str] = None,
+) -> dict:
+    """Record and broadcast a real-time announcement to every active/connected Chef."""
+    text = message.strip()
+    normalized_priority = priority.lower().strip()
+    if normalized_priority not in {"normal", "urgent"}:
+        normalized_priority = "normal"
+
+    active_chefs = (
+        db.query(User)
+        .join(Role, User.role_id == Role.id)
+        .filter(Role.name == "chef", User.is_active == True)
+        .all()
+    )
+
+    event_data = {
+        "id": f"chef-msg-{int(datetime.now(timezone.utc).timestamp() * 1000)}",
+        "message": text,
+        "priority": normalized_priority,
+        "order_number": order_number,
+        "sender_id": sender.id,
+        "sender_name": sender.full_name,
+        "sender_role": sender.role.name if sender.role else "staff",
+        "sent_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "target_chefs": [
+            {"id": c.id, "username": c.username, "full_name": c.full_name}
+            for c in active_chefs
+        ],
+        "total_chefs": len(active_chefs),
+    }
+
+    _recent_chef_messages.appendleft(event_data)
+    delivered_sockets = await manager.broadcast_to_role(
+        "CHEF_ANNOUNCEMENT",
+        event_data,
+        target_roles=["chef"],
+        channel="kitchen",
+    )
+
+    return {
+        "status": "sent",
+        "delivered_connections": delivered_sockets,
+        "total_chefs": len(active_chefs),
+        **event_data,
+    }
+
+
+@router.post("/broadcast-message")
+async def broadcast_message_to_all_chefs(
+    payload: ChefMessageIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(RequireRoles(["admin", "waiter", "receptionist", "cashier", "chef"]))
+):
+    """Broadcast a real-time announcement to every active/connected Chef."""
+    text = payload.message.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+
+    return await send_chef_announcement(
+        db=db,
+        message=text,
+        sender=current_user,
+        priority=payload.priority,
+    )

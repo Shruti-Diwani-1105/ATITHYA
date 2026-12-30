@@ -1,0 +1,21 @@
+{
+  "categories": [
+    {
+      "name": "Gujarati Thali & Snacks",
+      "items": [
+        {
+          "name": "Khaman Dhokla",
+          "price": 110.0
+        },
+        {
+          "name": "Undhiyu Puri",
+          "price": 260.0
+        },
+        {
+          "name": "Methi Thepla",
+          "price": 90.0
+        }
+      ]
+    }
+  ]
+}

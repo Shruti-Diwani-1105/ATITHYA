@@ -1,5 +1,5 @@
 """
-PyInstaller packaging script for Smart Hotel System (Windows 10/11 only).
+PyInstaller packaging script for ATITHYA (Windows 10/11 only).
 Builds a standalone Windows EXE / directory bundle (--onedir recommended for QtWebEngine).
 """
 
@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-APP_NAME = "Smart Hotel System"
+APP_NAME = "ATITHYA"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MAIN_FILE = PROJECT_ROOT / "desktop" / "main.py"
 FRONTEND_DIR = PROJECT_ROOT / "desktop" / "frontend"
@@ -74,6 +74,8 @@ def build_pyinstaller_command(
         f"--add-data={ASSETS_DIR};desktop/assets",
         "--collect-submodules",
         "backend",
+        "--collect-submodules",
+        "reportlab",
     ]
 
     if onefile:
@@ -91,7 +93,7 @@ def build_pyinstaller_command(
 
 def build(onefile: bool = False) -> None:
     if not sys.platform.startswith("win"):
-        raise RuntimeError(f"Smart Hotel System Windows build must be run on Windows (got {sys.platform}).")
+        raise RuntimeError(f"ATITHYA Windows build must be run on Windows (got {sys.platform}).")
 
     if hasattr(sys.stdout, "reconfigure"):
         try:
@@ -113,7 +115,7 @@ def build(onefile: bool = False) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Package Smart Hotel System Windows Desktop Application")
+    parser = argparse.ArgumentParser(description="Package ATITHYA Windows Desktop Application")
     parser.add_argument("--onefile", action="store_true", help="Build single-file executable (slower startup on Windows)")
     args = parser.parse_args()
     build(onefile=args.onefile)

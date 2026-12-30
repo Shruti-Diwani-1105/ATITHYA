@@ -1,0 +1,24 @@
+{
+  "categories": [
+    {
+      "name": "Punjabi Specials",
+      "items": [
+        {
+          "name": "PANEER TIKKA",
+          "description": "Fresh paneer marinated with spices and grilled.",
+          "price": 220.0
+        },
+        {
+          "name": "DAL TADKA",
+          "description": "Slow-cooked yellow lentils tempered with cumin and garlic.",
+          "price": 190.0
+        },
+        {
+          "name": "Chef Special Thali",
+          "price": null,
+          "missing_price": true
+        }
+      ]
+    }
+  ]
+}

@@ -24,6 +24,10 @@ buildscript {
 apply plugin: "com.facebook.react.rootproject"
 
 allprojects {
+    if (System.getProperty("os.name").toLowerCase().contains("windows") && rootDir.absolutePath.contains("OneDrive")) {
+        def localBuildRoot = new File(System.getenv("LOCALAPPDATA") ?: System.getProperty("java.io.tmpdir"), "SmartHotelSystem-android-build")
+        layout.buildDirectory.set(new File(localBuildRoot, project.name))
+    }
     repositories {
         maven {
             // All of React Native (JS, Obj-C sources, Android binaries) is installed from npm

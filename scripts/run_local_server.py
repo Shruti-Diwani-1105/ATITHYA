@@ -35,7 +35,7 @@ def main():
     local_ip = get_local_ip()
     port = 8000
     print("\n" + "="*70)
-    print("  SMART HOTEL SYSTEM ON-PREMISES SERVER")
+    print("  ATITHYA ON-PREMISES SERVER")
     print("="*70)
     print(f"  Local Machine Host:    http://127.0.0.1:{port}")
     print(f"  Mobile Wi-Fi IP:       http://{local_ip}:{port}")

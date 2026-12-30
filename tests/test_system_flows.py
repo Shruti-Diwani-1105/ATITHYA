@@ -40,51 +40,13 @@ def test_auth_all_roles(client):
     finally:
         db.close()
 
-def test_receptionist_checkin_and_advance(client):
-    """TEST 5 & 8: Receptionist checks in a guest, assigns room, and receives advance."""
-    rec_token = get_auth_token(client, "reception", "hotel123")
-    headers = {"Authorization": f"Bearer {rec_token}"}
-
-    # Find room 101
-    rooms = client.get("/api/v1/rooms/?status=available", headers=headers).json()
-    assert len(rooms) > 0
-    room = rooms[0]
-
-    checkin_payload = {
-        "customer_name": "Major Vikram Rathore",
-        "customer_phone": "9988776655",
-        "customer_email": "vikram.rathore@gov.in",
-        "customer_id_proof_type": "Aadhaar",
-        "customer_id_proof_number": "1234-5678-9012",
-        "room_id": room["id"],
-        "expected_check_out_time": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat(),
-        "adults_count": 2,
-        "children_count": 0,
-        "advance_paid_paise": 100000,  # ₹1,000.00
-        "advance_payment_method": "upi",
-        "advance_payment_reference": "UPI/REF/998811"
-    }
-
-    res = client.post("/api/v1/reservations/check-in", json=checkin_payload, headers=headers)
-    assert res.status_code == 200, res.text
-    booking = res.json()
-    assert booking["status"] == "active"
-    assert booking["advance_paid_paise"] == 100000
-
-    # Verify room is now occupied
-    updated_room = client.get(f"/api/v1/rooms/?status=occupied", headers=headers).json()
-    occupied_ids = [r["id"] for r in updated_room]
-    assert room["id"] in occupied_ids
-
-def test_waiter_order_and_room_service(client):
-    """TEST 1, 2 & 6: Waiter adds room service order linked to active booking."""
+def test_waiter_dine_in_order(client):
+    """TEST 1, 2 & 6: Waiter places a dine-in order for an available table."""
     waiter_token = get_auth_token(client, "waiter1", "waiter123")
     headers = {"Authorization": f"Bearer {waiter_token}"}
 
-    # Fetch active booking
-    bookings = client.get("/api/v1/reservations/active", headers=headers).json()
-    assert len(bookings) > 0
-    active_booking = bookings[0]
+    tables = client.get("/api/v1/tables/", headers=headers).json()
+    free_table = next(t for t in tables if t["status"] == "available")
 
     # Fetch menu items
     menu_items = client.get("/api/v1/menu/items", headers=headers).json()
@@ -93,8 +55,8 @@ def test_waiter_order_and_room_service(client):
     item2 = menu_items[1]
 
     order_payload = {
-        "order_type": "room_service",
-        "room_booking_id": active_booking["id"],
+        "order_type": "dine_in",
+        "table_id": free_table["id"],
         "special_instructions": "Less spicy, extra napkins please",
         "items": [
             {"menu_item_id": item1["id"], "quantity": 2, "cooking_notes": "Well done"},
@@ -108,7 +70,7 @@ def test_waiter_order_and_room_service(client):
     assert order["order_number"].startswith("ORD-")
     assert order["status"] == "new"
     assert order["total_paise"] > 0
-    assert order["room_booking_id"] == active_booking["id"]
+    assert order["table_id"] == free_table["id"]
 
 def test_chef_kds_workflow(client):
     """TEST 3 & 4: Chef receives order, updates status to preparing then ready."""
@@ -134,43 +96,31 @@ def test_chef_kds_workflow(client):
     res_ready = client.patch(f"/api/v1/kitchen/items/{ki_id}/status?status=ready", headers=headers)
     assert res_ready.status_code == 200
 
-def test_combined_billing_and_payment(client):
-    """TEST 7 & 8: Cashier generates combined folio (Food + Room Rent + Advance Deduction + GST)."""
+def test_restaurant_billing_and_payment(client):
+    """TEST 7 & 8: Cashier generates restaurant invoice with GST and records payment."""
     cashier_token = get_auth_token(client, "cashier", "cash123")
     headers = {"Authorization": f"Bearer {cashier_token}"}
 
-    # Fetch active booking
-    bookings = client.get("/api/v1/reservations/active", headers=headers).json()
-    active_booking = bookings[0]
+    orders = client.get("/api/v1/orders/", headers=headers).json()
+    assert len(orders) > 0
+    target_order = orders[0]
 
-    # Add incidental charge (Laundry)
-    charge_res = client.post(
-        f"/api/v1/reservations/{active_booking['id']}/charges",
-        json={"charge_type": "laundry", "description": "Express Dry Cleaning", "amount_paise": 45000, "tax_paise": 0},
-        headers=headers
-    )
-    assert charge_res.status_code == 200
-
-    # Preview combined folio
-    preview_res = client.get(f"/api/v1/billing/preview?room_booking_id={active_booking['id']}", headers=headers)
+    # Preview order bill
+    preview_res = client.get(f"/api/v1/billing/preview?order_id={target_order['id']}", headers=headers)
     assert preview_res.status_code == 200
     preview = preview_res.json()
-
-    assert preview["room_total_paise"] > 0
     assert preview["food_total_paise"] > 0
-    assert preview["advance_paid_paise"] == 100000
-    assert preview["net_payable_paise"] == max(0, preview["gross_total_paise"] - 100000)
 
     # Generate Final Immutable Invoice
     inv_res = client.post(
         "/api/v1/billing/invoices",
-        json={"room_booking_id": active_booking["id"], "discount_paise": 10000, "discount_reason": "Corporate Discount"},
+        json={"order_id": target_order["id"], "discount_paise": 1000, "discount_reason": "Loyalty Discount", "customer_name": "Vikram"},
         headers=headers
     )
-    assert inv_res.status_code == 200
+    assert inv_res.status_code == 200, inv_res.text
     invoice = inv_res.json()
     assert invoice["invoice_number"].startswith("INV-")
-    assert invoice["discount_paise"] == 10000
+    assert invoice["discount_paise"] == 1000
 
     # Settle balance payment
     pay_res = client.post(

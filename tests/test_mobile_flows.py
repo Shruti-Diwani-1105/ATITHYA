@@ -41,32 +41,6 @@ def test_mobile_waiter_dine_in_room_service_and_chef_kds_flow(client):
     assert c_res.status_code == 201, c_res.text
     chef_headers = {"Authorization": f"Bearer {c_res.json()['access_token']}"}
 
-    # Check in a guest so TableSelectScreen Room Service tab sees an active room booking
-    rec_token = get_auth_token(client, "reception", "hotel123")
-    rec_headers = {"Authorization": f"Bearer {rec_token}"}
-    avail_rooms = client.get("/api/v1/rooms/?status=available", headers=rec_headers).json()
-    assert len(avail_rooms) >= 1
-    room = avail_rooms[0]
-    booking = client.post(
-        "/api/v1/reservations/check-in",
-        json={
-            "customer_name": "Room Service Guest",
-            "customer_phone": f"98{uuid.uuid4().int % 100000000:08d}",
-            "customer_email": "roomservice.guest@example.com",
-            "customer_id_proof_type": "Passport",
-            "customer_id_proof_number": "P9988776",
-            "room_id": room["id"],
-            "expected_check_out_time": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
-            "adults_count": 1,
-            "children_count": 0,
-            "advance_paid_paise": 0,
-        },
-        headers=rec_headers,
-    ).json()
-
-    active_bookings = client.get("/api/v1/reservations/active", headers=waiter_headers).json()
-    assert any(b["id"] == booking["id"] for b in active_bookings)
-
     # Fetch categories & available menu items
     cats = client.get("/api/v1/menu/categories", headers=waiter_headers).json()
     items = client.get("/api/v1/menu/items?available_only=true", headers=waiter_headers).json()
@@ -86,26 +60,24 @@ def test_mobile_waiter_dine_in_room_service_and_chef_kds_flow(client):
         headers=waiter_headers,
     ).json()
 
-    # Place room service order
-    room_order = client.post(
+    # Room service orders are rejected now that room tables are removed
+    room_order_res = client.post(
         "/api/v1/orders/",
         json={
             "order_type": "room_service",
-            "room_booking_id": booking["id"],
             "idempotency_key": f"mob-room-{uuid.uuid4().hex}",
             "items": [{"menu_item_id": items[1]["id"], "quantity": 1}],
         },
         headers=waiter_headers,
-    ).json()
-    assert room_order["room_booking_id"] == booking["id"]
+    )
+    assert room_order_res.status_code == 400
 
     # Chef accepts -> prepares -> marks ready on KDS
     tickets = client.get("/api/v1/kitchen/orders", headers=chef_headers).json()
-    for ord_id in (dine_order["id"], room_order["id"]):
-        ki = next(t for t in tickets if t["order_id"] == ord_id)
-        for st in ("accepted", "preparing", "ready"):
-            res = client.patch(f"/api/v1/kitchen/items/{ki['kitchen_item_id']}/status?status={st}", headers=chef_headers)
-            assert res.status_code == 200
+    ki = next(t for t in tickets if t["order_id"] == dine_order["id"])
+    for st in ("accepted", "preparing", "ready"):
+        res = client.patch(f"/api/v1/kitchen/items/{ki['kitchen_item_id']}/status?status={st}", headers=chef_headers)
+        assert res.status_code == 200
 
     # Waiter marks served and requests bill on dine-in table
     assert client.patch(f"/api/v1/orders/{dine_order['id']}/status?status=served", headers=waiter_headers).status_code == 200
@@ -113,12 +85,10 @@ def test_mobile_waiter_dine_in_room_service_and_chef_kds_flow(client):
     updated_table = next(t for t in client.get("/api/v1/tables/", headers=waiter_headers).json() if t["id"] == table["id"])
     assert updated_table["status"] == "waiting_bill"
 
-    # Cleanup orders, booking, and room so shared DB remains clean
+    # Cleanup dine-in order so shared DB remains clean
     cashier_token = get_auth_token(client, "cashier", "cash123")
     cashier_headers = {"Authorization": f"Bearer {cashier_token}"}
     assert client.post("/api/v1/billing/invoices", json={"order_id": dine_order["id"]}, headers=cashier_headers).status_code == 200
-    assert client.post("/api/v1/billing/invoices", json={"room_booking_id": booking["id"]}, headers=cashier_headers).status_code == 200
-    client.patch(f"/api/v1/rooms/{room['id']}/status", json={"status": "available"}, headers=rec_headers)
 
 
 def test_chef_mark_ready_notifies_waiter_dish_is_ready(client):

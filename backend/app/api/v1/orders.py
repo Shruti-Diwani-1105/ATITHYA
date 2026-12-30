@@ -7,12 +7,13 @@ from sqlalchemy.orm import Session
 from backend.app.database.session import get_db
 from backend.app.models.restaurant import Order, OrderItem, MenuItem, MenuVariant, Table
 from backend.app.models.kitchen import KitchenOrderItem
-from backend.app.models.hotel import RoomBooking, Customer
+from backend.app.models.hotel import Customer
 from backend.app.models.user import User
 from backend.app.schemas.restaurant import OrderCreate, OrderResponse, OrderItemResponse
 from backend.app.api.deps import get_current_user, RequireRoles
 from backend.app.services.billing_calculator import round_paise
 from backend.app.sockets.connection_manager import manager
+from backend.app.api.v1.kitchen import send_chef_announcement
 
 router = APIRouter(prefix="/orders", tags=["Restaurant Orders"])
 
@@ -44,8 +45,8 @@ def serialize_order(ord_obj: Order) -> OrderResponse:
         order_type=ord_obj.order_type,
         table_id=ord_obj.table_id,
         table_number=ord_obj.table.table_number if ord_obj.table else None,
-        room_booking_id=ord_obj.room_booking_id,
-        room_number=ord_obj.room_booking.room.room_number if ord_obj.room_booking and ord_obj.room_booking.room else None,
+        room_booking_id=None,
+        room_number=None,
         waiter_id=ord_obj.waiter_id,
         waiter_name=ord_obj.waiter.full_name if ord_obj.waiter else "Waiter",
         status=ord_obj.status,
@@ -67,7 +68,6 @@ def list_orders(
     order_type: Optional[str] = None,
     status: Optional[str] = None,
     table_id: Optional[str] = None,
-    room_booking_id: Optional[str] = None,
     bill_requested: Optional[bool] = None,
     db: Session = Depends(get_db)
 ):
@@ -78,8 +78,6 @@ def list_orders(
         query = query.filter(Order.status == status)
     if table_id:
         query = query.filter(Order.table_id == table_id)
-    if room_booking_id:
-        query = query.filter(Order.room_booking_id == room_booking_id)
     if bill_requested is not None:
         query = query.filter(Order.bill_requested == bill_requested)
 
@@ -106,24 +104,15 @@ async def create_order(
         if not table:
             raise HTTPException(status_code=404, detail="Table not found")
         table.status = "occupied"
+        if table.occupied_since is None:
+            table.occupied_since = datetime.now(timezone.utc).replace(tzinfo=None)
 
-    # Room Service validation
-    booking = None
     if payload.order_type == "room_service":
-        if not payload.room_booking_id:
-            raise HTTPException(status_code=400, detail="Active Room Booking ID is required for room service")
-        booking = db.query(RoomBooking).filter(
-            RoomBooking.id == payload.room_booking_id,
-            RoomBooking.status == "active"
-        ).first()
-        if not booking:
-            raise HTTPException(status_code=400, detail="No active booking found for this room. Room must be checked in.")
+        raise HTTPException(status_code=400, detail="Room service orders are disabled.")
 
     # Find or create customer if provided
     customer_id = None
-    if booking:
-        customer_id = booking.customer_id
-    elif payload.customer_phone:
+    if payload.customer_phone:
         cust = db.query(Customer).filter(Customer.phone == payload.customer_phone).first()
         if not cust:
             cust = Customer(name=payload.customer_name or "Walk-in Guest", phone=payload.customer_phone)
@@ -135,7 +124,6 @@ async def create_order(
         order_number=generate_order_number(),
         order_type=payload.order_type,
         table_id=payload.table_id,
-        room_booking_id=payload.room_booking_id,
         waiter_id=current_user.id,
         customer_id=customer_id,
         status="new",
@@ -225,13 +213,30 @@ async def create_order(
         "order_number": order.order_number,
         "order_type": order.order_type,
         "table_number": table.table_number if table else None,
-        "room_number": booking.room.room_number if booking and booking.room else None,
+        "room_number": None,
         "waiter_name": current_user.full_name,
         "total_paise": order.total_paise,
         "items_count": len(payload.items)
     }
     await manager.broadcast("ORDER_CREATED", socket_payload, channel="orders")
     await manager.broadcast("NEW_KITCHEN_ORDER", socket_payload, channel="kitchen")
+
+    dest_label = (
+        f"Table {table.table_number}"
+        if table
+        else order.order_type.replace("_", " ").title()
+    )
+    items_summary = ", ".join(
+        f"{oi.menu_item.name if oi.menu_item else 'Item'} x{oi.quantity}"
+        for oi in order.items
+    )
+    await send_chef_announcement(
+        db=db,
+        message=f"New Order #{order.order_number} ({dest_label}): {items_summary}",
+        sender=current_user,
+        priority="normal",
+        order_number=order.order_number,
+    )
 
     return serialize_order(order)
 
@@ -260,6 +265,7 @@ async def update_order_status(
             ).first()
             if not other_active:
                 order.table.status = "available"
+                order.table.occupied_since = None
             elif other_active.bill_requested:
                 order.table.status = "waiting_bill"
             else:
@@ -293,6 +299,8 @@ async def request_bill(
 
     if order.table:
         order.table.status = "waiting_bill"
+        if order.table.occupied_since is None:
+            order.table.occupied_since = datetime.now(timezone.utc).replace(tzinfo=None)
 
     db.commit()
     db.refresh(order)
@@ -303,8 +311,8 @@ async def request_bill(
         "order_type": order.order_type,
         "table_id": order.table_id,
         "table_number": order.table.table_number if order.table else None,
-        "room_booking_id": order.room_booking_id,
-        "room_number": order.room_booking.room.room_number if order.room_booking and order.room_booking.room else None,
+        "room_booking_id": None,
+        "room_number": None,
         "waiter_id": order.waiter_id,
         "waiter_name": order.waiter.full_name if order.waiter else current_user.full_name,
         "requested_by_id": current_user.id,

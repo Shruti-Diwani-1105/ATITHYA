@@ -9,6 +9,11 @@ export const KdsScreen: React.FC = () => {
   const [tickets, setTickets] = useState<KitchenTicket[]>([]);
   const [selectedStation, setSelectedStation] = useState<string>("ALL");
   const [refreshing, setRefreshing] = useState(false);
+  const [announcement, setAnnouncement] = useState<{
+    message: string;
+    sender_name?: string;
+    priority?: string;
+  } | null>(null);
 
   const fetchTickets = async () => {
     setRefreshing(true);
@@ -29,12 +34,27 @@ export const KdsScreen: React.FC = () => {
       fetchTickets();
     };
 
+    const handleChefAnnouncement = (data: any) => {
+      if (!data?.message) return;
+      setAnnouncement({
+        message: data.message,
+        sender_name: data.sender_name,
+        priority: data.priority,
+      });
+      showAppAlert(
+        data.priority === "urgent" ? "URGENT Kitchen Message" : "Message to All Chefs",
+        `${data.sender_name ? `${data.sender_name}: ` : ""}${data.message}`
+      );
+    };
+
     mobileSocket.on("NEW_KITCHEN_ORDER", handleNewOrder);
     mobileSocket.on("KITCHEN_ITEM_UPDATED", fetchTickets);
+    mobileSocket.on("CHEF_ANNOUNCEMENT", handleChefAnnouncement);
 
     return () => {
       mobileSocket.off("NEW_KITCHEN_ORDER", handleNewOrder);
       mobileSocket.off("KITCHEN_ITEM_UPDATED", fetchTickets);
+      mobileSocket.off("CHEF_ANNOUNCEMENT", handleChefAnnouncement);
     };
   }, []);
 
@@ -55,6 +75,32 @@ export const KdsScreen: React.FC = () => {
 
   return (
     <View style={styles.container}>
+      {announcement ? (
+        <View
+          style={{
+            backgroundColor: announcement.priority === "urgent" ? "#FEE2E2" : "#DBEAFE",
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            flexDirection: "row",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <Text
+            style={{
+              flex: 1,
+              color: announcement.priority === "urgent" ? "#991B1B" : "#1E3A8A",
+              fontWeight: "600",
+            }}
+          >
+            {announcement.sender_name ? `${announcement.sender_name}: ` : ""}
+            {announcement.message}
+          </Text>
+          <TouchableOpacity onPress={() => setAnnouncement(null)} style={{ marginLeft: 10 }}>
+            <Text style={{ fontWeight: "700", color: "#334155" }}>Dismiss</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
       {/* Station Selector */}
       <View style={{ height: 48, backgroundColor: "#172B4D" }}>
         <FlatList

@@ -1,0 +1,38 @@
+{
+  "categories": [
+    {
+      "name": "Soups",
+      "items": [
+        {
+          "name": "Tomato Basil Soup",
+          "price": 130.0
+        },
+        {
+          "name": "Sweet Corn Soup",
+          "price": 140.0
+        },
+        {
+          "name": "Hot & Sour Soup",
+          "price": 150.0
+        }
+      ]
+    },
+    {
+      "name": "Beverages",
+      "items": [
+        {
+          "name": "Fresh Lime Soda",
+          "price": 90.0
+        },
+        {
+          "name": "Masala Chaas",
+          "price": 70.0
+        },
+        {
+          "name": "Mango Lassi",
+          "price": 120.0
+        }
+      ]
+    }
+  ]
+}

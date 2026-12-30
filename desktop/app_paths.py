@@ -49,7 +49,7 @@ def get_user_data_dir(platform_name: Optional[str] = None, env: Optional[dict] =
     """Return the writable Windows per-user application data directory for DB, logs, and WebEngine cache."""
     plat = platform_name or sys.platform
     if not plat.startswith("win"):
-        raise RuntimeError(f"Smart Hotel System Desktop supports Windows only (got platform: {plat}).")
+        raise RuntimeError(f"ATITHYA Desktop supports Windows only (got platform: {plat}).")
 
     env_map = env if env is not None else os.environ
     base = env_map.get("LOCALAPPDATA") or env_map.get("APPDATA")

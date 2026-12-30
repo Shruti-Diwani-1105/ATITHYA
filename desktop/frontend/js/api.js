@@ -97,7 +97,9 @@ class ApiClient {
       endpoint.includes("/auth/refresh") ||
       endpoint.includes("/auth/forgot-password") ||
       endpoint.includes("/auth/verify-reset-otp") ||
-      endpoint.includes("/auth/reset-password");
+      endpoint.includes("/auth/reset-password") ||
+      endpoint.includes("/auth/license-status") ||
+      endpoint.includes("/auth/vendor/");
     const token = this.getToken();
     if (token && !isAuthEndpoint) {
       headers["Authorization"] = `Bearer ${token}`;
@@ -192,6 +194,54 @@ class ApiClient {
     return this.request("/auth/me");
   }
 
+  static updateAdminCredentials(payload) {
+    return this.request("/auth/admin/credentials", {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static getDatabaseConfig() {
+    return this.request("/auth/admin/database");
+  }
+
+  static updateDatabaseConfig(payload) {
+    return this.request("/auth/admin/database", {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static getUpiSettings() {
+    return this.request("/auth/admin/upi");
+  }
+
+  static updateUpiSettings(payload) {
+    return this.request("/auth/admin/upi", {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static getLicenseStatus() {
+    return this.request("/auth/license-status");
+  }
+
+  static verifyVendorOtp(email, code) {
+    return this.request("/auth/vendor/verify-otp", {
+      method: "POST",
+      body: JSON.stringify({ email, code })
+    });
+  }
+
+  static renewVendorLicense(payload, vendorToken) {
+    return this.request("/auth/vendor/license/renew", {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${vendorToken}` },
+      body: JSON.stringify(payload)
+    });
+  }
+
   // Dashboard
   static getDashboardMetrics() {
     return this.request("/dashboard/metrics");
@@ -210,9 +260,53 @@ class ApiClient {
     return this.request("/rooms/categories");
   }
 
+  static createRoomCategory(payload) {
+    return this.request("/rooms/categories", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static deleteRoomCategory(categoryId) {
+    return this.request(`/rooms/categories/${categoryId}`, {
+      method: "DELETE"
+    });
+  }
+
+  static getFloors() {
+    return this.request("/rooms/floors");
+  }
+
+  static createFloor(payload) {
+    return this.request("/rooms/floors", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static deleteFloor(floorNumber) {
+    return this.request(`/rooms/floors/${floorNumber}`, {
+      method: "DELETE"
+    });
+  }
+
   static createRoom(payload) {
     return this.request("/rooms/", {
       method: "POST",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static updateRoom(roomId, payload) {
+    return this.request(`/rooms/${roomId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static updateRoomCategory(categoryId, payload) {
+    return this.request(`/rooms/categories/${categoryId}`, {
+      method: "PATCH",
       body: JSON.stringify(payload)
     });
   }
@@ -278,6 +372,13 @@ class ApiClient {
     });
   }
 
+  static updateTableCapacity(tableId, seatingCapacity) {
+    return this.request(`/tables/${tableId}/capacity`, {
+      method: "PATCH",
+      body: JSON.stringify({ seating_capacity: seatingCapacity })
+    });
+  }
+
   // Menu
   static getMenuCategories() {
     return this.request("/menu/categories");
@@ -304,6 +405,12 @@ class ApiClient {
     });
   }
 
+  static deleteMenuCategory(categoryId, force = false) {
+    return this.request(`/menu/categories/${categoryId}?force=${force ? "true" : "false"}`, {
+      method: "DELETE"
+    });
+  }
+
   static createMenuItem(payload) {
     return this.request("/menu/items", {
       method: "POST",
@@ -321,6 +428,105 @@ class ApiClient {
   static deleteMenuItem(itemId) {
     return this.request(`/menu/items/${itemId}`, {
       method: "DELETE"
+    });
+  }
+
+  static deleteAllMenuItems() {
+    return this.request("/menu/items", {
+      method: "DELETE"
+    });
+  }
+
+  static async importMenuPdf(file, options = {}) {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (options.kitchen_station_id) {
+      formData.append("kitchen_station_id", options.kitchen_station_id);
+    }
+    if (options.tax_rate_percent !== undefined && options.tax_rate_percent !== null) {
+      formData.append("tax_rate_percent", String(options.tax_rate_percent));
+    }
+    const token = this.getToken();
+    const res = await fetch(`${API_BASE_URL}/menu/import-pdf`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || "Failed to import menu PDF");
+    }
+    return data;
+  }
+
+  static async uploadMenuImportPdf(file, options = {}) {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (options.kitchen_station_id) {
+      formData.append("kitchen_station_id", options.kitchen_station_id);
+    }
+    if (options.tax_rate_percent !== undefined && options.tax_rate_percent !== null) {
+      formData.append("tax_rate_percent", String(options.tax_rate_percent));
+    }
+    if (options.ocr_languages) {
+      formData.append("ocr_languages", options.ocr_languages);
+    }
+    const token = this.getToken();
+    const res = await fetch(`${API_BASE_URL}/menu-import/upload`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || "Failed to upload menu PDF");
+    }
+    return data;
+  }
+
+  static getMenuImportJob(jobId) {
+    return this.request(`/menu-import/${jobId}`);
+  }
+
+  static getMenuImportPreview(jobId) {
+    return this.request(`/menu-import/${jobId}/preview`);
+  }
+
+  static getMenuImportPdfUrl(jobId) {
+    const token = encodeURIComponent(this.getToken() || "");
+    return `${API_BASE_URL}/menu-import/${jobId}/pdf?token=${token}`;
+  }
+
+  static updateMenuImportCategories(jobId, payload) {
+    return this.request(`/menu-import/${jobId}/categories`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static updateMenuImportItem(jobId, itemId, payload) {
+    return this.request(`/menu-import/${jobId}/items/${itemId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static approveMenuImportJob(jobId, payload = {}) {
+    return this.request(`/menu-import/${jobId}/approve`, {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static rejectMenuImportJob(jobId) {
+    return this.request(`/menu-import/${jobId}/reject`, {
+      method: "POST"
+    });
+  }
+
+  static retryMenuImportJob(jobId) {
+    return this.request(`/menu-import/${jobId}/retry`, {
+      method: "POST"
     });
   }
 
@@ -440,9 +646,26 @@ class ApiClient {
     return this.request(`/billing/invoices/${invoiceId}/receipt-text`);
   }
 
+  static getUpiQr(params = {}) {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== "") {
+        query.set(k, String(v));
+      }
+    });
+    return this.request(`/billing/upi-qr?${query.toString()}`);
+  }
+
   // Inventory
   static getIngredients() {
     return this.request("/inventory/ingredients");
+  }
+
+  static updateIngredient(ingredientId, payload) {
+    return this.request(`/inventory/ingredients/${ingredientId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload)
+    });
   }
 
   static getLowStockAlerts() {
@@ -478,7 +701,88 @@ class ApiClient {
     return this.request("/auth/users");
   }
 
+  static updateUser(userId, payload) {
+    return this.request(`/auth/users/${encodeURIComponent(userId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static deleteUser(userId) {
+    return this.request(`/auth/users/${encodeURIComponent(userId)}`, {
+      method: "DELETE"
+    });
+  }
+
   static getCustomers() {
     return this.request("/reservations/customers");
+  }
+
+  static updateCustomer(customerId, payload) {
+    return this.request(`/reservations/customers/${encodeURIComponent(customerId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static deleteCustomer(customerId) {
+    return this.request(`/reservations/customers/${encodeURIComponent(customerId)}`, {
+      method: "DELETE"
+    });
+  }
+
+  // Admin: Data Backups
+  static getBackupStatus() {
+    return this.request("/backups/status");
+  }
+
+  static updateBackupConfig(payload) {
+    return this.request("/backups/config", {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static runBackupNow() {
+    return this.request("/backups/run", {
+      method: "POST"
+    });
+  }
+
+  static deleteBackupFile(filename) {
+    return this.request(`/backups/${encodeURIComponent(filename)}`, {
+      method: "DELETE"
+    });
+  }
+
+  static sendChefMessage(payload) {
+    return this.request("/kitchen/broadcast-message", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static async downloadBackupFile(filename) {
+    const token = this.getToken();
+    const response = await fetch(`${API_BASE_URL}/backups/download/${encodeURIComponent(filename)}`, {
+      headers: token ? { "Authorization": `Bearer ${token}` } : {}
+    });
+    if (!response.ok) {
+      let msg = "Failed to download backup file";
+      try {
+        const err = await response.json();
+        if (err && err.detail) msg = err.detail;
+      } catch {}
+      throw new Error(msg);
+    }
+    const blob = await response.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
   }
 }
