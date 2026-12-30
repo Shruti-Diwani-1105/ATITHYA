@@ -95,15 +95,83 @@ foreach ($row in $rows) {
 """
 
 
+_BEV_STATION_RE = re.compile(
+    r"\b(?:beverages?|drinks?|mocktails?|cocktails?|juices?|coffees?|teas?|chai|lassi|"
+    r"milk\s*shakes?|shakes?|mojitos?|sodas?|aerated|buttermilk|chass|thandai|"
+    r"coolers?|smoothies?|espresso|cappuccino|latte|hot\s+chocolate|"
+    r"bottled\s+(?:drinking\s+)?water|mineral\s+water)\b",
+    re.IGNORECASE,
+)
+_DESSERT_STATION_RE = re.compile(
+    r"\b(?:desserts?|sweets|ice\s+creams?|kulfi|gulab\s+jamun|shrikhand|basundi|"
+    r"aamras|rasmalai|jalebi|halwa|barfi|laddu|ladoo|brownies?|pastries|pastry|"
+    r"tiramisu|cheesecake|pudding|mousse|custard|falooda|rabri|payasam|kheer|mithai)\b",
+    re.IGNORECASE,
+)
+_BAKE_STATION_RE = re.compile(
+    r"\b(?:bakery|breads?|buns?|croissants?|muffins?|cakes?|cupcakes?|pizzas?|"
+    r"burgers?|sandwich(?:es)?|toast(?:s)?|bruschetta|garlic\s+bread|pastas?|puffs?|tarts?)\b",
+    re.IGNORECASE,
+)
+
+
+_SAVORY_MEAL_OVERRIDE_RE = re.compile(
+    r"\b(?:puri|bhaji|roti|paratha|naan|kulcha|rice|pulao|khichdi|biryani|dosa|idli|vada|uttapam|soup|chaat|tikka|sabzi|dal|kadhi)\b",
+    re.IGNORECASE,
+)
+
+
 def infer_station_code(category_name: str, dish_name: str) -> str:
-    combined = f"{category_name} {dish_name}".lower()
-    if any(k in combined for k in ("beverage", "drink", "mocktail", "juice", "coffee", "tea", "lassi", "shake", "mojito", "soda", "water")):
+    clean_cat = "" if (category_name or "").strip().casefold() == "unclassified items" else (category_name or "")
+    combined = f"{clean_cat} {dish_name}".strip()
+    if _BEV_STATION_RE.search(combined):
         return "BEV"
-    if any(k in combined for k in ("dessert", "ice cream", "sweet", "brownie", "gulab", "halwa", "kulfi", "pastry")):
+    if _DESSERT_STATION_RE.search(combined) and not (
+        clean_cat.strip().casefold() in {"meals", "thali", "main course", "lunch", "dinner"}
+        or _SAVORY_MEAL_OVERRIDE_RE.search(dish_name or "")
+    ):
         return "DESSERT"
-    if any(k in combined for k in ("bakery", "pizza", "cake", "burger", "sandwich", "pasta")):
+    if _BAKE_STATION_RE.search(combined):
         return "BAKE"
     return "MAIN"
+
+
+def generate_unique_menu_code(
+    preferred_code: Optional[str],
+    existing_codes: set[str],
+    seq_start: int = 1,
+) -> Tuple[str, int]:
+    """Return a unique <=30-char uppercase menu item code, using PDF-XXX sequence if needed."""
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "", (preferred_code or "").strip().upper())[:30]
+    if cleaned and cleaned not in existing_codes:
+        existing_codes.add(cleaned)
+        return cleaned, seq_start
+    seq = max(1, seq_start)
+    while True:
+        candidate = f"PDF-{seq:03d}"
+        seq += 1
+        if candidate not in existing_codes:
+            existing_codes.add(candidate)
+            return candidate, seq
+
+
+def resolve_kitchen_station(
+    preferred_station_id: Optional[str],
+    default_station,
+    category_name: str,
+    dish_name: str,
+    stations: list,
+    station_by_code: dict,
+):
+    """Resolve an existing active KitchenStation without inventing station records from PDF text."""
+    if preferred_station_id:
+        match = next((s for s in stations if s.id == preferred_station_id), None)
+        if match:
+            return match
+    if default_station is not None:
+        return default_station
+    inferred_code = infer_station_code(category_name, dish_name)
+    return station_by_code.get(inferred_code) or station_by_code.get("MAIN") or stations[0]
 
 
 def _price_to_paise(raw_price: str) -> int:

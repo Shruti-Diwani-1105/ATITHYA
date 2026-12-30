@@ -101,6 +101,7 @@ class MenuImportItem(Base, BaseModelMixin):
     category_id = Column(
         String(36), ForeignKey("menu_import_categories.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    kitchen_station_id = Column(String(36), ForeignKey("kitchen_stations.id"), nullable=True)
     item_name = Column(String(200), nullable=False)
     description = Column(Text, nullable=True)
     price = Column(Float, nullable=True)  # Display price in INR (None if missing)

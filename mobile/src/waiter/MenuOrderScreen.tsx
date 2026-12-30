@@ -26,7 +26,7 @@ export const MenuOrderScreen: React.FC<Props> = ({ destination, onOrderSubmitted
   const loadCategoriesAndMenu = useCallback(async () => {
     try {
       const [catRes, itemRes] = await Promise.all([
-        api.get("/menu/categories"),
+        api.get("/menu/categories?non_empty_only=true&available_only=true"),
         api.get("/menu/items?available_only=true"),
       ]);
       const cats = Array.isArray(catRes.data) ? catRes.data : [];

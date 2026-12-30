@@ -120,6 +120,12 @@ const App = {
         this.navigate("orders");
       }
     });
+
+    socketClient.on("MENU_UPDATED", () => {
+      if (this.activeModule === "menu") {
+        this.renderMenuCatalogWorkspace({ silent: true });
+      }
+    });
   },
 
   async refreshBillRequestsBadge() {
@@ -2489,7 +2495,7 @@ const App = {
   async toggleItem(id, newState) {
     try {
       await ApiClient.toggleItemAvailability(id, newState);
-      this.renderMenuCatalogWorkspace({ silent: true });
+      await this.renderMenuCatalogWorkspace({ silent: true });
     } catch (err) {
       this.showToast(`Failed to update availability: ${err.message}`, "danger");
     }
@@ -2503,24 +2509,29 @@ const App = {
     }
 
     try {
-      const [items, categories, stations] = await Promise.all([
+      const [items, categories, filterCategories, stations] = await Promise.all([
         ApiClient.getMenuItems(),
         ApiClient.getMenuCategories(),
+        ApiClient.getMenuCategories({ nonEmptyOnly: true }),
         ApiClient.getKitchenStations()
       ]);
 
-      const vegItems = items.filter((i) => i.is_veg !== false);
       const prev = this._adminState || {};
+      const prevCatFilter = prev.menuCategoryFilter || "";
+      const activeCatFilter = prevCatFilter && filterCategories.some((c) => c.id === prevCatFilter)
+        ? prevCatFilter
+        : "";
       this._adminState = {
         diseases: [],
-        items: vegItems,
+        items: items,
         totalDishes: items.length,
         categories,
+        filterCategories,
         stations,
         selectedDiseaseId: "",
         diseaseRuleFilter: "all",
         menuSearch: prev.menuSearch || "",
-        menuCategoryFilter: prev.menuCategoryFilter || ""
+        menuCategoryFilter: activeCatFilter
       };
 
       if (!document.getElementById("admin-menu-details-card")) {
@@ -2528,6 +2539,7 @@ const App = {
           <div class="card" id="admin-menu-details-card">
             <div class="card-header" id="admin-menu-details-header"></div>
             <div class="filter-bar" id="admin-menu-filter-bar"></div>
+            <div class="menu-section-counts-bar" id="admin-menu-section-counts"></div>
             <div id="admin-menu-table-wrap"></div>
           </div>
         `;
@@ -2567,6 +2579,11 @@ const App = {
         <div class="admin-actions-row">
           <button type="button" class="btn btn-outline btn-sm" onclick="App.showGstSettingsModal()">GST Rate Settings</button>
           <button type="button" class="btn btn-outline btn-sm" onclick="App.showImportMenuPdfModal()">📄 Import Menu PDF</button>
+          ${this._lastUnresolvedImportJob && ((this._lastUnresolvedImportJob.unresolved_items_count || 0) > 0 || (this._lastUnresolvedImportJob.failed_pages || 0) > 0) ? `
+            <button type="button" class="btn btn-outline btn-sm" style="border-color:#F59E0B; color:#B45309;" onclick="App.openLastUnresolvedImport()">
+              Unresolved PDF Items (${this._lastUnresolvedImportJob.unresolved_items_count || 0})
+            </button>
+          ` : ""}
           <button type="button" class="btn btn-outline btn-sm" onclick="App.showManageCategoriesModal()">Manage Categories</button>
           ${this._adminState.items.length > 0 ? `<button type="button" class="btn btn-danger-outline btn-sm" onclick="App.confirmDeleteAllMenuItems()">Delete All Items</button>` : ""}
           <button type="button" class="btn btn-outline btn-sm" onclick="App.showCategoryModal()">+ Add Category</button>
@@ -2574,6 +2591,10 @@ const App = {
         </div>
       ` : ""}
     `;
+
+    const filterCats = this._adminState.filterCategories || [];
+    const totalDishes = this._adminState.totalDishes ?? this._adminState.items.length;
+    const countByCatId = this._getAdminCategoryCounts();
 
     filterBar.innerHTML = `
       <input
@@ -2584,25 +2605,85 @@ const App = {
         placeholder="Search dish name or code..."
         value="${this.escapeHtml(this._adminState.menuSearch)}"
       />
-      <select id="admin-menu-category-filter" class="form-control" style="max-width:190px;">
-        <option value="">All Categories (${this._adminState.categories.length})</option>
-        ${this._adminState.categories.map((c) => `
-          <option value="${this.escapeHtml(c.id)}" ${this._adminState.menuCategoryFilter === c.id ? "selected" : ""}>
-            ${this.escapeHtml(c.name)}
-          </option>
-        `).join("")}
+      <select id="admin-menu-category-filter" class="form-control" style="max-width:260px;">
+        <option value="">All Categories (${filterCats.length}) &mdash; ${totalDishes} Dishes</option>
+        ${filterCats.map((c) => {
+          const cnt = countByCatId[c.id] ?? c.item_count ?? 0;
+          return `
+            <option value="${this.escapeHtml(c.id)}" ${this._adminState.menuCategoryFilter === c.id ? "selected" : ""}>
+              ${this.escapeHtml(c.name)} (${cnt})
+            </option>
+          `;
+        }).join("")}
       </select>
+      <span id="admin-menu-showing-summary" class="menu-showing-summary"></span>
     `;
+
+    this._renderAdminSectionCountsBar(countByCatId);
 
     document.getElementById("admin-menu-search").addEventListener("input", (e) => {
       this._adminState.menuSearch = e.target.value;
       this.renderAdminMenuTable();
     });
     document.getElementById("admin-menu-category-filter").addEventListener("change", (e) => {
-      this._adminState.menuCategoryFilter = e.target.value;
-      this.renderAdminMenuTable();
+      this.selectAdminMenuCategory(e.target.value);
     });
 
+    this.renderAdminMenuTable();
+  },
+
+  _getAdminCategoryCounts() {
+    const counts = {};
+    const items = this._adminState?.items || [];
+    items.forEach((it) => {
+      if (it.category_id) {
+        counts[it.category_id] = (counts[it.category_id] || 0) + 1;
+      }
+    });
+    return counts;
+  },
+
+  _renderAdminSectionCountsBar(countByCatId = null) {
+    const bar = document.getElementById("admin-menu-section-counts");
+    if (!bar || !this._adminState) return;
+
+    const filterCats = this._adminState.filterCategories || [];
+    const totalDishes = this._adminState.totalDishes ?? this._adminState.items.length;
+    const activeCatId = this._adminState.menuCategoryFilter || "";
+    const counts = countByCatId || this._getAdminCategoryCounts();
+
+    bar.innerHTML = `
+      <button type="button" class="menu-section-chip ${activeCatId === "" ? "active" : ""}" data-category-id="">
+        <span>All Dishes</span>
+        <span class="menu-section-chip-count">${totalDishes}</span>
+      </button>
+      ${filterCats.map((c) => {
+        const cnt = counts[c.id] ?? c.item_count ?? 0;
+        const isActive = activeCatId === c.id;
+        return `
+          <button type="button" class="menu-section-chip ${isActive ? "active" : ""}" data-category-id="${this.escapeHtml(c.id)}">
+            <span>${this.escapeHtml(c.name)}</span>
+            <span class="menu-section-chip-count">${cnt}</span>
+          </button>
+        `;
+      }).join("")}
+    `;
+
+    bar.querySelectorAll(".menu-section-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.selectAdminMenuCategory(btn.getAttribute("data-category-id") || "");
+      });
+    });
+  },
+
+  selectAdminMenuCategory(categoryId) {
+    if (!this._adminState) return;
+    this._adminState.menuCategoryFilter = categoryId || "";
+    const selectEl = document.getElementById("admin-menu-category-filter");
+    if (selectEl) {
+      selectEl.value = this._adminState.menuCategoryFilter;
+    }
+    this._renderAdminSectionCountsBar();
     this.renderAdminMenuTable();
   },
 
@@ -2632,6 +2713,19 @@ const App = {
       if (!q) return true;
       return `${i.name} ${i.code} ${i.category_name || ""} ${i.description || ""}`.toLowerCase().includes(q);
     });
+
+    const summaryEl = document.getElementById("admin-menu-showing-summary");
+    if (summaryEl) {
+      const totalDishes = this._adminState.totalDishes ?? this._adminState.items.length;
+      const filterCats = this._adminState.filterCategories || [];
+      if (!catFilter && !q && !selectedDisease) {
+        summaryEl.textContent = `${filterCats.length} sections · ${totalDishes} dishes total`;
+      } else {
+        const selectedCat = catFilter ? filterCats.find((c) => c.id === catFilter) : null;
+        const prefix = selectedCat ? `${selectedCat.name}: ` : "";
+        summaryEl.textContent = `${prefix}Showing ${filtered.length} of ${totalDishes} dishes`;
+      }
+    }
 
     if (filtered.length === 0) {
       wrap.innerHTML = `
@@ -2677,6 +2771,7 @@ const App = {
                   <td>
                     <div style="font-weight:600; color:var(--primary);">${this.escapeHtml(i.name)}</div>
                     ${i.description ? `<div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${this.escapeHtml(i.description)}</div>` : ""}
+                    ${Array.isArray(i.variants) && i.variants.length > 0 ? `<div style="font-size:11px; color:#475569; margin-top:3px;">Variants: ${i.variants.map((v) => `${this.escapeHtml(v.variant_name)} ${this.formatPaise(v.price_paise)}`).join(" · ")}</div>` : ""}
                   </td>
                   <td>${this.escapeHtml(i.category_name || "-")}</td>
                   <td><span class="badge badge-info">${this.escapeHtml(i.kitchen_station_name || "-")}</span></td>
@@ -3057,7 +3152,7 @@ const App = {
           this.showToast(`Added '${payload.name}' to menu`, "success");
         }
         this.closeModal();
-        this.renderMenuCatalogWorkspace({ silent: true });
+        await this.renderMenuCatalogWorkspace({ silent: true });
       } catch (err) {
         this.showToast(err.message || "Failed to save menu item", "danger");
       }
@@ -3069,7 +3164,7 @@ const App = {
     try {
       await ApiClient.deleteMenuItem(itemId);
       this.showToast(`Deleted '${itemName}'`, "success");
-      this.renderMenuCatalogWorkspace({ silent: true });
+      await this.renderMenuCatalogWorkspace({ silent: true });
     } catch (err) {
       this.showToast(err.message || "Failed to delete menu item", "danger");
     }
@@ -3095,7 +3190,7 @@ const App = {
       <form id="import-menu-pdf-form">
         <div class="modal-body">
           <p style="margin-top:0; font-size:13px; color:var(--text-muted); line-height:1.5;">
-            Upload a restaurant menu PDF. Categories, dish names, descriptions, prices, and variants will be extracted and added to the menu automatically.
+            Upload a restaurant menu PDF. Valid categories, dishes, descriptions, prices, variants, and stations will be saved directly to your Menu Catalog. Any items with missing prices or uncertain categories can be reviewed separately.
           </p>
           <div class="form-group">
             <label class="form-label" for="menu-pdf-file">Menu PDF File *</label>
@@ -3114,13 +3209,20 @@ const App = {
               </select>
             </div>
           </div>
-          <div id="menu-pdf-progress-wrap" style="display:none; margin-top:12px;">
-            <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-muted); margin-bottom:6px;">
-              <span id="menu-pdf-progress-label">Uploading PDF...</span>
-              <span id="menu-pdf-progress-pct">0%</span>
+          <div id="menu-pdf-progress-wrap" style="display:none; margin-top:12px; padding:10px 12px; background:#F8FAFC; border:1px solid var(--border-color); border-radius:8px;">
+            <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--primary); font-weight:600; margin-bottom:6px;">
+              <span id="menu-pdf-progress-label">Uploading &amp; validating PDF...</span>
+              <span id="menu-pdf-progress-pct">5%</span>
             </div>
-            <div style="height:6px; background:#e2e8f0; border-radius:999px; overflow:hidden;">
-              <div id="menu-pdf-progress-bar" style="height:100%; width:8%; background:var(--primary, #1e3a8a); border-radius:999px; transition:width 0.25s ease;"></div>
+            <div style="height:7px; background:#E2E8F0; border-radius:999px; overflow:hidden; margin-bottom:8px;">
+              <div id="menu-pdf-progress-bar" style="height:100%; width:5%; background:var(--primary, #1e3a8a); border-radius:999px; transition:width 0.2s ease;"></div>
+            </div>
+            <div id="menu-pdf-progress-meta" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:6px; font-size:11px; color:var(--text-muted);">
+              <span>Pages: <b id="menu-pdf-prog-pages">0 / 0</b></span>
+              <span>Active: <b id="menu-pdf-prog-active">-</b></span>
+              <span>Digital / OCR: <b id="menu-pdf-prog-mode">0 / 0</b></span>
+              <span>Failed: <b id="menu-pdf-prog-failed">0</b></span>
+              <span>Items found: <b id="menu-pdf-prog-items">0</b></span>
             </div>
           </div>
         </div>
@@ -3141,58 +3243,21 @@ const App = {
       }
       const btn = document.getElementById("import-menu-pdf-btn");
       const progWrap = document.getElementById("menu-pdf-progress-wrap");
-      const progLabel = document.getElementById("menu-pdf-progress-label");
-      const progPct = document.getElementById("menu-pdf-progress-pct");
-      const progBar = document.getElementById("menu-pdf-progress-bar");
-
       btn.disabled = true;
       btn.textContent = "Importing...";
       progWrap.style.display = "block";
-      progLabel.textContent = "Uploading & validating PDF...";
-      progPct.textContent = "5%";
-      progBar.style.width = "5%";
+      this._updatePdfProgressUi({ current_stage: "Uploading & validating PDF", completed_pages: 0, total_pages: 1 });
 
       try {
         const stationId = document.getElementById("menu-pdf-station").value || null;
         const gstRate = Number(document.getElementById("menu-pdf-gst").value || 5);
-        const job = await ApiClient.uploadMenuImportPdf(file, {
+        const initialJob = await ApiClient.uploadMenuImportPdf(file, {
           kitchen_station_id: stationId,
-          tax_rate_percent: gstRate
+          tax_rate_percent: gstRate,
+          auto_import: true
         });
 
-        let currentJob = job;
-        while (currentJob.processing_status === "pending" || currentJob.processing_status === "processing") {
-          const total = Math.max(1, currentJob.total_pages || 1);
-          const done = currentJob.processed_pages || 0;
-          const pct = Math.max(10, Math.min(90, Math.round((done / total) * 90)));
-          progLabel.textContent = `Processing page ${Math.min(done + 1, total)} of ${total}...`;
-          progPct.textContent = `${pct}%`;
-          progBar.style.width = `${pct}%`;
-          await new Promise((r) => setTimeout(r, 350));
-          currentJob = await ApiClient.getMenuImportJob(job.id);
-        }
-
-        if (currentJob.processing_status === "failed") {
-          throw new Error(currentJob.error_message || "Failed to extract menu from PDF.");
-        }
-
-        progLabel.textContent = "Saving categories & dishes to menu...";
-        progPct.textContent = "95%";
-        progBar.style.width = "95%";
-
-        const res = await ApiClient.approveMenuImportJob(currentJob.id, {
-          approve_all_valid: true,
-          kitchen_station_id: stationId,
-          tax_rate_percent: gstRate
-        });
-
-        progLabel.textContent = "Completed!";
-        progPct.textContent = "100%";
-        progBar.style.width = "100%";
-
-        this.closeModal();
-        this.showToast(res.message || `Imported ${res.items_created} dishes.`, "success");
-        this.renderMenuCatalogWorkspace({ silent: true });
+        await this._pollMenuImportUntilDone(initialJob, { taxRate: gstRate, stationId, autoImport: true });
       } catch (err) {
         progWrap.style.display = "none";
         this.showToast(err.message || "Failed to import menu PDF.", "danger");
@@ -3200,6 +3265,748 @@ const App = {
         btn.textContent = "Upload & Import Menu";
       }
     });
+  },
+
+  _updatePdfProgressUi(jobSnap) {
+    const labelEl = document.getElementById("menu-pdf-progress-label");
+    const pctEl = document.getElementById("menu-pdf-progress-pct");
+    const barEl = document.getElementById("menu-pdf-progress-bar");
+    if (!labelEl || !pctEl || !barEl) return;
+
+    const total = Math.max(1, jobSnap.total_pages || 1);
+    const completed = Math.max(0, jobSnap.completed_pages ?? jobSnap.processed_pages ?? 0);
+    const isDone = jobSnap.processing_status && !["pending", "processing"].includes(jobSnap.processing_status);
+    const pct = isDone ? 100 : Math.max(6, Math.min(95, Math.round((completed / total) * 90)));
+
+    labelEl.textContent = jobSnap.current_stage || `Processing pages (${completed} / ${total})...`;
+    pctEl.textContent = `${pct}%`;
+    barEl.style.width = `${pct}%`;
+
+    const setTxt = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = val;
+    };
+    setTxt("menu-pdf-prog-pages", `${completed} / ${jobSnap.total_pages || 0}`);
+    const active = Array.isArray(jobSnap.processing_pages) && jobSnap.processing_pages.length > 0
+      ? `p.${jobSnap.processing_pages.slice(0, 6).join(", p.")}${jobSnap.processing_pages.length > 6 ? "..." : ""}`
+      : (isDone ? "Done" : "-");
+    setTxt("menu-pdf-prog-active", active);
+    setTxt("menu-pdf-prog-mode", `${jobSnap.digital_pages ?? 0} / ${jobSnap.ocr_pages ?? 0}`);
+    setTxt("menu-pdf-prog-failed", String(jobSnap.failed_pages ?? 0));
+    setTxt("menu-pdf-prog-items", String(jobSnap.items_extracted_so_far ?? 0));
+  },
+
+  async _pollMenuImportUntilDone(initialJob, previewOptions = {}) {
+    let currentJob = initialJob;
+    this._updatePdfProgressUi(currentJob);
+    while (currentJob.processing_status === "pending" || currentJob.processing_status === "processing") {
+      await new Promise((r) => setTimeout(r, 220));
+      currentJob = await ApiClient.getMenuImportJob(currentJob.id);
+      this._updatePdfProgressUi(currentJob);
+    }
+
+    if (currentJob.processing_status === "failed") {
+      throw new Error(currentJob.error_message || "Failed to extract menu from PDF.");
+    }
+
+    if (previewOptions.autoImport) {
+      const hasIssues = (currentJob.unresolved_items_count || 0) > 0 || (currentJob.failed_pages || 0) > 0;
+      this._lastUnresolvedImportJob = hasIssues ? currentJob : null;
+      this._updatePdfProgressUi({ ...currentJob, current_stage: "Refreshing Menu Catalog..." });
+      await this.renderMenuCatalogWorkspace({ silent: true });
+      this.renderDirectImportResultModal(currentJob, previewOptions);
+      return;
+    }
+
+    this._updatePdfProgressUi({ ...currentJob, current_stage: "Loading editable preview..." });
+    await this.renderMenuImportPreviewModal(currentJob.id, previewOptions);
+  },
+
+  openLastUnresolvedImport() {
+    const job = this._lastUnresolvedImportJob;
+    if (!job) return;
+    this.renderMenuImportPreviewModal(job.id, {
+      taxRate: job.tax_rate_percent,
+      stationId: job.kitchen_station_id,
+      reviewFilter: "unresolved"
+    });
+  },
+
+  async retryFailedMenuImportPages(jobId, options = {}) {
+    try {
+      const st = this._importPreviewState || {};
+      const failedOnly = options.failedOnly !== undefined ? Boolean(options.failedOnly) : true;
+      const autoImport = Boolean(options.autoImport ?? (this._lastUnresolvedImportJob?.id === jobId));
+      const container = document.getElementById("modal-container");
+      if (container) {
+        const title = failedOnly ? "Retrying Failed Pages" : "Re-running Menu Extraction with Gemini AI";
+        const subtitle = failedOnly
+          ? "Retrying failed pages while keeping completed pages..."
+          : "Re-analyzing all pages with Gemini AI Vision...";
+        container.innerHTML = `
+          <div class="modal-header">
+            <b>${title}</b>
+            <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+          </div>
+          <div class="modal-body">
+            <div id="menu-pdf-progress-wrap" style="padding:12px; background:#F8FAFC; border:1px solid var(--border-color); border-radius:8px;">
+              <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--primary); font-weight:600; margin-bottom:6px;">
+                <span id="menu-pdf-progress-label">${subtitle}</span>
+                <span id="menu-pdf-progress-pct">10%</span>
+              </div>
+              <div style="height:7px; background:#E2E8F0; border-radius:999px; overflow:hidden; margin-bottom:8px;">
+                <div id="menu-pdf-progress-bar" style="height:100%; width:10%; background:var(--primary, #1e3a8a); border-radius:999px; transition:width 0.2s ease;"></div>
+              </div>
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:6px; font-size:11px; color:var(--text-muted);">
+                <span>Pages: <b id="menu-pdf-prog-pages">-</b></span>
+                <span>Active: <b id="menu-pdf-prog-active">-</b></span>
+                <span>Digital / OCR: <b id="menu-pdf-prog-mode">0 / 0</b></span>
+                <span>Failed: <b id="menu-pdf-prog-failed">0</b></span>
+                <span>Items found: <b id="menu-pdf-prog-items">0</b></span>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+      const retriedJob = await ApiClient.retryMenuImportJob(jobId, failedOnly, autoImport);
+      await this._pollMenuImportUntilDone(retriedJob, {
+        taxRate: options.taxRate ?? st.taxRate,
+        stationId: options.stationId ?? st.stationId,
+        autoImport
+      });
+    } catch (err) {
+      this.showToast(err.message || "Failed to retry failed pages.", "danger");
+      await this.renderMenuImportPreviewModal(jobId);
+    }
+  },
+
+  renderDirectImportResultModal(job, options = {}) {
+    const modal = document.getElementById("main-modal");
+    const container = document.getElementById("modal-container");
+    modal.style.display = "flex";
+    container.style.maxWidth = "660px";
+    container.style.width = "92%";
+
+    const totalPages = job.total_pages ?? 0;
+    const processedPages = job.completed_pages ?? job.processed_pages ?? 0;
+    const ocrPages = job.ocr_pages ?? 0;
+    const failedPages = job.failed_pages ?? 0;
+    const extracted = job.items_extracted_so_far ?? 0;
+    const saved = job.saved_items_count ?? 0;
+    const categoriesCreated = job.categories_created_count ?? 0;
+    const dupSkipped = job.duplicate_skipped_count ?? 0;
+    const missingPrice = job.missing_price_count ?? 0;
+    const needsCat = job.needs_category_count ?? 0;
+    const possibleDup = job.possible_duplicate_count ?? 0;
+    const unresolved = job.unresolved_items_count ?? 0;
+
+    let bannerBg = "#DCFCE7";
+    let bannerColor = "#166534";
+    let bannerMsg = `Imported ${saved} dish(es) and ${categoriesCreated} new categor(y/ies) directly into Menu Catalog.`;
+    if (failedPages > 0 || job.processing_status === "partially_completed") {
+      bannerBg = "#FEF3C7";
+      bannerColor = "#92400E";
+      bannerMsg = `Partially completed: ${saved} dish(es) saved, but ${failedPages} page(s) failed extraction.`;
+    } else if (unresolved > 0) {
+      bannerBg = "#FEF3C7";
+      bannerColor = "#92400E";
+      bannerMsg = `Saved ${saved} valid dish(es) directly into Menu Catalog. ${unresolved} unresolved entry/entries require review.`;
+    } else if (saved === 0 && possibleDup > 0) {
+      bannerBg = "#EFF6FF";
+      bannerColor = "#1E40AF";
+      bannerMsg = `All ${extracted} extracted dish(es) already exist in your Menu Catalog or were flagged as duplicate candidates.`;
+    }
+
+    const safeTax = Number(options.taxRate ?? job.tax_rate_percent ?? 5);
+    const safeStation = options.stationId ?? job.kitchen_station_id ?? "";
+    const engine = job.parser_engine || "hybrid_local";
+    const usedGemini = engine === "gemini";
+    const fallbackReason = job.fallback_reason || "";
+
+    container.innerHTML = `
+      <div class="modal-header">
+        <div>
+          <b>PDF Menu Import Summary &mdash; ${this.escapeHtml(job.uploaded_file_name || "Menu PDF")}</b>
+          <div style="margin-top:4px; font-size:11px;">
+            <span class="badge ${usedGemini ? "badge-success" : "badge-warning"}">${usedGemini ? "Parsed with Gemini AI Vision" : "Local OCR Fallback (AI Not Used)"}</span>
+          </div>
+        </div>
+        <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="padding:12px 14px; background:${bannerBg}; color:${bannerColor}; border-radius:8px; font-size:13px; margin-bottom:14px;">
+          <b>${this.escapeHtml(bannerMsg)}</b>
+          ${failedPages > 0 && job.error_message ? `<div style="margin-top:4px; font-size:12px;">${this.escapeHtml(job.error_message)}</div>` : ""}
+        </div>
+        ${!usedGemini ? `
+          <div style="margin-bottom:12px; padding:10px 12px; background:#FFFBEB; border:1px solid #FCD34D; color:#92400E; border-radius:8px; font-size:12px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div>
+              <b>Gemini AI Vision did not process this PDF:</b> ${this.escapeHtml(fallbackReason || "An older local daemon was running or Gemini was unreachable, so local Tesseract OCR ran instead.")}
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" style="background:#fff;" onclick="App.retryFailedMenuImportPages('${this.escapeHtml(job.id)}', { failedOnly: false, autoImport: true, taxRate: ${safeTax}, stationId: '${this.escapeHtml(safeStation)}' })">
+              Re-run with Gemini AI
+            </button>
+          </div>
+        ` : ""}
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; font-size:13px;">
+          <div style="padding:10px 12px; border:1px solid var(--border-color); border-radius:8px;">
+            <div style="font-weight:700; color:var(--primary); margin-bottom:6px;">Extraction &amp; Pages</div>
+            <div>Parser engine: <b>${usedGemini ? "Gemini AI Vision" : "Local OCR Fallback"}</b></div>
+            <div>PDF pages processed: <b>${processedPages} / ${totalPages}</b></div>
+            <div>Pages via Image/OCR: <b>${ocrPages}</b></div>
+            <div>Failed pages: <b>${failedPages}</b></div>
+            <div>Total food items extracted: <b>${extracted}</b></div>
+          </div>
+          <div style="padding:10px 12px; border:1px solid var(--border-color); border-radius:8px;">
+            <div style="font-weight:700; color:var(--primary); margin-bottom:6px;">Menu Catalog &amp; Review</div>
+            <div>Successfully saved: <b>${saved}</b> (${categoriesCreated} new categor(y/ies))</div>
+            <div>Items with missing prices: <b>${missingPrice}</b></div>
+            <div>Items needing category correction: <b>${needsCat}</b></div>
+            <div>Possible duplicates: <b>${possibleDup}</b>${dupSkipped > 0 ? ` (${dupSkipped} skipped)` : ""}</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between; flex-wrap:wrap; gap:8px;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          ${failedPages > 0 ? `
+            <button type="button" class="btn btn-outline" onclick="App.retryFailedMenuImportPages('${this.escapeHtml(job.id)}', { autoImport: true, taxRate: ${safeTax}, stationId: '${this.escapeHtml(safeStation)}' })">
+              Retry Failed Page(s)
+            </button>
+          ` : ""}
+          ${unresolved > 0 ? `
+            <button type="button" class="btn btn-outline" onclick="App.renderMenuImportPreviewModal('${this.escapeHtml(job.id)}', { taxRate: ${safeTax}, stationId: '${this.escapeHtml(safeStation)}', reviewFilter: 'unresolved' })">
+              Review Unresolved Items (${unresolved})
+            </button>
+          ` : ""}
+        </div>
+        <button type="button" class="btn btn-primary" onclick="App.closeModal()">Done &mdash; View Menu Catalog</button>
+      </div>
+    `;
+  },
+
+  _getImportFlagBadgesHtml(item, cat) {
+    const flags = Array.isArray(item.validation_flags) ? item.validation_flags : [];
+    const badges = [];
+    if (cat?.is_unclassified || flags.includes("unclassified_category")) {
+      badges.push(`<span class="badge badge-warning">Unclassified</span>`);
+    } else if (flags.includes("uncertain_category")) {
+      badges.push(`<span class="badge badge-warning">Uncertain Category</span>`);
+    }
+    if (item.price_paise === null || item.price_paise === undefined || flags.includes("missing_price")) {
+      badges.push(`<span class="badge badge-danger">Missing Price</span>`);
+    }
+    if (flags.includes("existing_catalog_match") || item.duplicate_of_item_id) {
+      badges.push(`<span class="badge badge-info">Already in Catalog</span>`);
+    } else if (flags.includes("possible_duplicate") || item.duplicate_group_id) {
+      badges.push(`<span class="badge badge-warning">Possible Duplicate</span>`);
+    }
+    if (item.source_page) {
+      badges.push(`<span class="badge badge-neutral">p.${item.source_page}</span>`);
+    }
+    return badges.join(" ");
+  },
+
+  async renderMenuImportPreviewModal(jobId, options = {}) {
+    const modal = document.getElementById("main-modal");
+    const container = document.getElementById("modal-container");
+    modal.style.display = "flex";
+    container.style.maxWidth = "1160px";
+    container.style.width = "96%";
+    container.innerHTML = `<div style="padding:36px; text-align:center;">Loading menu import preview...</div>`;
+
+    try {
+      const [preview, stations] = await Promise.all([
+        ApiClient.getMenuImportPreview(jobId),
+        this._adminState?.stations?.length ? Promise.resolve(this._adminState.stations) : ApiClient.getKitchenStations()
+      ]);
+
+      const prevState = this._importPreviewState?.jobId === jobId ? this._importPreviewState : {};
+      this._importPreviewState = {
+        jobId,
+        preview,
+        stations,
+        taxRate: options.taxRate ?? preview.job?.tax_rate_percent ?? 5,
+        stationId: options.stationId ?? preview.job?.kitchen_station_id ?? "",
+        showPdf: Boolean(prevState.showPdf),
+        categoryFilter: prevState.categoryFilter || "",
+        reviewFilter: options.reviewFilter ?? prevState.reviewFilter ?? "all"
+      };
+      this.paintMenuImportPreviewModal();
+    } catch (err) {
+      container.innerHTML = `
+        <div class="modal-header">
+          <b>Menu Import Preview</b>
+          <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+        </div>
+        <div class="modal-body" style="color:var(--danger);">${this.escapeHtml(err.message || "Failed to load preview.")}</div>
+        <div class="modal-footer"><button type="button" class="btn btn-outline" onclick="App.closeModal()">Close</button></div>
+      `;
+    }
+  },
+
+  paintMenuImportPreviewModal() {
+    const st = this._importPreviewState;
+    if (!st) return;
+    const { jobId, preview, stations } = st;
+    const { job, summary, categories } = preview;
+    const container = document.getElementById("modal-container");
+
+    const allRows = [];
+    categories.forEach((cat) => {
+      (cat.items || []).forEach((item) => {
+        allRows.push({ cat, item });
+      });
+    });
+
+    const filteredRows = allRows.filter(({ cat, item }) => {
+      if (st.categoryFilter && cat.id !== st.categoryFilter) return false;
+      const flags = item.validation_flags || [];
+      if (st.reviewFilter === "unresolved") {
+        return item.review_status !== "approved";
+      }
+      if (st.reviewFilter === "review") {
+        return item.review_status === "needs_review" || cat.is_unclassified || flags.length > 0;
+      }
+      if (st.reviewFilter === "missing_price") {
+        return item.price_paise === null || item.price_paise === undefined || flags.includes("missing_price");
+      }
+      if (st.reviewFilter === "duplicates") {
+        return Boolean(item.duplicate_group_id || item.duplicate_of_item_id || flags.includes("possible_duplicate") || flags.includes("existing_catalog_match"));
+      }
+      return true;
+    });
+    const unresolvedCount = allRows.filter(({ item }) => item.review_status !== "approved").length;
+
+    const validSelected = allRows.filter(({ cat, item }) => (
+      item.is_selected && !cat.is_unclassified && item.price_paise !== null && item.price_paise !== undefined && item.review_status !== "approved"
+    ));
+    const blockedSelected = allRows.filter(({ cat, item }) => (
+      item.is_selected && (cat.is_unclassified || item.price_paise === null || item.price_paise === undefined) && item.review_status !== "approved"
+    ));
+
+    const assignableCats = categories.filter((c) => !c.is_unclassified);
+    const defaultAddCatId = (assignableCats[0] || categories[0])?.id || "";
+    const previewEngine = summary.parser_engine || job.parser_engine || "hybrid_local";
+    const previewUsedGemini = previewEngine === "gemini";
+    const previewFallbackReason = summary.fallback_reason || job.fallback_reason || "";
+
+    container.innerHTML = `
+      <div class="modal-header">
+        <div>
+          <b>Review Extracted Menu &mdash; ${this.escapeHtml(job.uploaded_file_name)}</b>
+          <span class="badge ${previewUsedGemini ? "badge-success" : "badge-warning"}" style="margin-left:8px;">${previewUsedGemini ? "Gemini AI Vision" : "Local OCR Fallback"}</span>
+          <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
+            Edit categories, dishes, descriptions, prices, stations, or food types before saving into the Menu Catalog.
+          </div>
+        </div>
+        <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+      </div>
+      <div class="modal-body" style="max-height:74vh; overflow-y:auto;">
+        ${!previewUsedGemini ? `
+          <div style="margin-bottom:12px; padding:10px 12px; background:#FFFBEB; color:#92400E; border:1px solid #FCD34D; border-radius:8px; font-size:12px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div>
+              <b>Parsed using Local OCR Fallback (Gemini AI did not run):</b> ${this.escapeHtml(previewFallbackReason || "Uploaded before AI server restart or while Gemini was temporarily unreachable.")}
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" style="background:#fff;" onclick="App.retryFailedMenuImportPages('${this.escapeHtml(jobId)}', { failedOnly: false, autoImport: false })">
+              Re-run with Gemini AI
+            </button>
+          </div>
+        ` : ""}
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:14px;">
+          <div style="padding:10px 12px; background:#F8FAFC; border:1px solid var(--border-color); border-radius:8px;">
+            <div style="font-size:11px; color:var(--text-muted); text-transform:uppercase;">Pages Processed</div>
+            <div style="font-weight:700; font-size:16px; color:var(--primary);">${summary.processed_pages} / ${summary.total_pages}</div>
+            <div style="font-size:11px; color:var(--text-muted);">${summary.ocr_pages} OCR · ${summary.failed_pages} failed</div>
+          </div>
+          <div style="padding:10px 12px; background:#F8FAFC; border:1px solid var(--border-color); border-radius:8px;">
+            <div style="font-size:11px; color:var(--text-muted); text-transform:uppercase;">Categories</div>
+            <div style="font-weight:700; font-size:16px; color:var(--primary);">${summary.total_categories}</div>
+            <div style="font-size:11px; color:var(--text-muted);">${assignableCats.length} classified</div>
+          </div>
+          <div style="padding:10px 12px; background:#F8FAFC; border:1px solid var(--border-color); border-radius:8px;">
+            <div style="font-size:11px; color:var(--text-muted); text-transform:uppercase;">Detected Dishes</div>
+            <div style="font-weight:700; font-size:16px; color:var(--primary);">${summary.total_items}</div>
+            <div style="font-size:11px; color:var(--text-muted);">${summary.classified_items} classified · ${validSelected.length} ready</div>
+          </div>
+          <div style="padding:10px 12px; background:${summary.uncertain_items > 0 || summary.missing_price_items > 0 ? "#FFFBEB" : "#F8FAFC"}; border:1px solid ${summary.uncertain_items > 0 || summary.missing_price_items > 0 ? "#FCD34D" : "var(--border-color)"}; border-radius:8px;">
+            <div style="font-size:11px; color:var(--text-muted); text-transform:uppercase;">Review &amp; Warnings</div>
+            <div style="font-weight:700; font-size:14px; color:#B45309;">${summary.uncertain_items} uncertain · ${summary.missing_price_items} no price</div>
+            <div style="font-size:11px; color:var(--text-muted);">${summary.unclassified_items} unclassified · ${summary.duplicate_flagged_items} duplicates</div>
+          </div>
+        </div>
+
+        ${Array.isArray(summary.failed_page_errors) && summary.failed_page_errors.length > 0 ? `
+          <div style="margin-bottom:12px; padding:10px 12px; background:#FEE2E2; color:#991B1B; border-radius:8px; font-size:12px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div>
+              <b>Partial import warning &mdash; ${summary.failed_pages} page(s) failed:</b> ${summary.failed_page_errors.map((e) => this.escapeHtml(e)).join(" | ")}
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" style="background:#fff; color:#991B1B; border-color:#FCA5A5;" onclick="App.retryFailedMenuImportPages('${this.escapeHtml(jobId)}')">
+              Retry Failed Page(s) Only
+            </button>
+          </div>
+        ` : ""}
+
+        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:12px; padding:10px 12px; background:#F8FAFC; border:1px solid var(--border-color); border-radius:8px;">
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+            <select id="imp-prev-cat-filter" class="form-control" style="max-width:210px;">
+              <option value="">All Detected Categories (${categories.length})</option>
+              ${categories.map((c) => `
+                <option value="${this.escapeHtml(c.id)}" ${st.categoryFilter === c.id ? "selected" : ""}>
+                  ${this.escapeHtml(c.category_name)} (${(c.items || []).length})
+                </option>
+              `).join("")}
+            </select>
+            <select id="imp-prev-review-filter" class="form-control" style="max-width:210px;">
+              <option value="all" ${st.reviewFilter === "all" ? "selected" : ""}>All Items (${allRows.length})</option>
+              <option value="unresolved" ${st.reviewFilter === "unresolved" ? "selected" : ""}>Unresolved Items (${unresolvedCount})</option>
+              <option value="review" ${st.reviewFilter === "review" ? "selected" : ""}>Needs Review (${summary.uncertain_items})</option>
+              <option value="missing_price" ${st.reviewFilter === "missing_price" ? "selected" : ""}>Missing Price (${summary.missing_price_items})</option>
+              <option value="duplicates" ${st.reviewFilter === "duplicates" ? "selected" : ""}>Duplicate Candidates (${summary.duplicate_flagged_items})</option>
+            </select>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+            <button type="button" id="imp-prev-toggle-pdf" class="btn btn-outline btn-sm">${st.showPdf ? "Hide Original PDF" : "View Original PDF"}</button>
+            <button type="button" id="imp-prev-add-cat-btn" class="btn btn-outline btn-sm">+ Add Category</button>
+            <button type="button" id="imp-prev-rename-cat-btn" class="btn btn-outline btn-sm">Rename Category</button>
+            <button type="button" id="imp-prev-toggle-add-item" class="btn btn-accent btn-sm">+ Add Missing Dish</button>
+          </div>
+        </div>
+
+        ${st.showPdf ? `
+          <div style="margin-bottom:14px; border:1px solid var(--border-color); border-radius:8px; overflow:hidden; height:320px;">
+            <iframe src="${ApiClient.getMenuImportPdfUrl(jobId)}" style="width:100%; height:100%; border:none;"></iframe>
+          </div>
+        ` : ""}
+
+        <form id="imp-prev-add-item-form" style="display:none; margin-bottom:14px; padding:12px; background:#F8FAFC; border:1px solid var(--border-color); border-radius:8px;">
+          <div style="font-weight:600; font-size:13px; margin-bottom:8px; color:var(--primary);">Add Missing Menu Item to Preview</div>
+          <div style="display:grid; grid-template-columns:2fr 1.5fr 1fr 1fr 1fr; gap:8px; margin-bottom:8px;">
+            <input type="text" id="imp-add-name" class="form-control" placeholder="Dish Name *" required />
+            <select id="imp-add-cat" class="form-control" required>
+              ${categories.map((c) => `<option value="${this.escapeHtml(c.id)}" ${c.id === defaultAddCatId ? "selected" : ""}>${this.escapeHtml(c.category_name)}</option>`).join("")}
+            </select>
+            <select id="imp-add-station" class="form-control">
+              <option value="">Auto Station</option>
+              ${stations.map((s) => `<option value="${this.escapeHtml(s.id)}">${this.escapeHtml(s.name)}</option>`).join("")}
+            </select>
+            <select id="imp-add-veg" class="form-control">
+              <option value="true">Veg</option>
+              <option value="false">Non-Veg</option>
+            </select>
+            <input type="number" id="imp-add-price" class="form-control" min="0" step="0.01" placeholder="Price" />
+          </div>
+          <div style="display:flex; gap:8px;">
+            <input type="text" id="imp-add-desc" class="form-control" placeholder="Optional description..." />
+            <button type="submit" class="btn btn-primary btn-sm">Add Dish</button>
+          </div>
+        </form>
+
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:36px;"><input type="checkbox" id="imp-prev-select-all" ${allRows.length > 0 && allRows.every(({ item }) => item.is_selected) ? "checked" : ""} /></th>
+                <th>Code</th>
+                <th style="min-width:250px;">Dish &amp; Details</th>
+                <th style="min-width:160px;">Category</th>
+                <th style="min-width:140px;">Station</th>
+                <th style="min-width:125px;">Type</th>
+                <th style="min-width:105px;">Price</th>
+                <th>GST</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filteredRows.length === 0 ? `
+                <tr><td colspan="9" style="text-align:center; padding:24px; color:var(--text-muted);">No extracted dishes match this filter.</td></tr>
+              ` : filteredRows.map(({ cat, item }) => {
+                const flagsHtml = this._getImportFlagBadgesHtml(item, cat);
+                const rowBg = cat.is_unclassified || item.price_paise === null ? "background:#FFFDF5;" : "";
+                return `
+                  <tr data-imp-item-id="${this.escapeHtml(item.id)}" style="${rowBg}">
+                    <td>
+                      <input type="checkbox" class="imp-row-select" data-id="${this.escapeHtml(item.id)}" ${item.is_selected ? "checked" : ""} />
+                    </td>
+                    <td style="font-size:12px; color:var(--text-muted);">
+                      <b>${this.escapeHtml(item.item_code || "AUTO")}</b>
+                    </td>
+                    <td>
+                      <input type="text" class="form-control imp-row-name" data-id="${this.escapeHtml(item.id)}" value="${this.escapeHtml(item.item_name)}" style="font-weight:600; margin-bottom:4px; padding:5px 8px;" />
+                      <input type="text" class="form-control imp-row-desc" data-id="${this.escapeHtml(item.id)}" value="${this.escapeHtml(item.description || "")}" placeholder="Description (optional)" style="font-size:12px; padding:4px 8px; margin-bottom:4px;" />
+                      ${Array.isArray(item.variants) && item.variants.length > 0 ? `<div style="font-size:11px; color:#475569; margin-bottom:4px;">Variants: ${item.variants.map((v) => `${this.escapeHtml(v.variant_name)} ${Number(v.price).toFixed(2)}`).join(" · ")}</div>` : ""}
+                      <div style="display:flex; flex-wrap:wrap; gap:4px;">${flagsHtml}</div>
+                    </td>
+                    <td>
+                      <select class="form-control imp-row-cat" data-id="${this.escapeHtml(item.id)}" style="${cat.is_unclassified ? "border-color:#F59E0B; background:#FEF3C7;" : ""}">
+                        ${categories.map((c) => `
+                          <option value="${this.escapeHtml(c.id)}" ${c.id === item.category_id ? "selected" : ""}>
+                            ${this.escapeHtml(c.category_name)}
+                          </option>
+                        `).join("")}
+                      </select>
+                    </td>
+                    <td>
+                      <select class="form-control imp-row-station" data-id="${this.escapeHtml(item.id)}">
+                        ${stations.map((s) => `
+                          <option value="${this.escapeHtml(s.id)}" ${s.id === item.kitchen_station_id ? "selected" : ""}>
+                            ${this.escapeHtml(s.name)}
+                          </option>
+                        `).join("")}
+                      </select>
+                    </td>
+                    <td>
+                      <select class="form-control imp-row-veg" data-id="${this.escapeHtml(item.id)}">
+                        <option value="null" ${item.is_veg === null || item.is_veg === undefined ? "selected" : ""}>Unconfirmed</option>
+                        <option value="true" ${item.is_veg === true ? "selected" : ""}>Veg</option>
+                        <option value="false" ${item.is_veg === false ? "selected" : ""}>Non-Veg</option>
+                      </select>
+                    </td>
+                    <td>
+                      <input type="number" class="form-control imp-row-price" data-id="${this.escapeHtml(item.id)}" min="0" step="0.01" placeholder="Price *" value="${item.price !== null && item.price !== undefined ? Number(item.price).toFixed(2) : ""}" style="${item.price_paise === null || item.price_paise === undefined ? "border-color:#EF4444; background:#FEF2F2;" : ""}" />
+                    </td>
+                    <td style="font-size:12px;">${Number(st.taxRate ?? job.tax_rate_percent ?? 5)}%</td>
+                    <td>
+                      <button type="button" class="btn btn-danger-outline btn-sm imp-row-remove" data-id="${this.escapeHtml(item.id)}">Remove</button>
+                    </td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between; flex-wrap:wrap;">
+        <div style="font-size:12px; color:var(--text-muted);">
+          <b>${validSelected.length}</b> of <b>${allRows.length}</b> dish(es) ready to save into Menu Catalog
+          ${blockedSelected.length > 0 ? `<span style="color:#B45309;"> &middot; ${blockedSelected.length} selected item(s) still need category or price</span>` : ""}
+        </div>
+        <div style="display:flex; gap:10px;">
+          <button type="button" id="imp-prev-reject-btn" class="btn btn-danger-outline">Reject Import</button>
+          <button type="button" id="imp-prev-confirm-btn" class="btn btn-primary" ${validSelected.length === 0 ? "disabled" : ""}>
+            Confirm &amp; Save ${validSelected.length} Dish(es)
+          </button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById("imp-prev-cat-filter").addEventListener("change", (e) => {
+      st.categoryFilter = e.target.value;
+      this.paintMenuImportPreviewModal();
+    });
+    document.getElementById("imp-prev-review-filter").addEventListener("change", (e) => {
+      st.reviewFilter = e.target.value;
+      this.paintMenuImportPreviewModal();
+    });
+    document.getElementById("imp-prev-toggle-pdf").addEventListener("click", () => {
+      st.showPdf = !st.showPdf;
+      this.paintMenuImportPreviewModal();
+    });
+    document.getElementById("imp-prev-toggle-add-item").addEventListener("click", () => {
+      const form = document.getElementById("imp-prev-add-item-form");
+      form.style.display = form.style.display === "none" ? "block" : "none";
+    });
+    document.getElementById("imp-prev-add-item-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = document.getElementById("imp-add-name").value.trim();
+      const category_id = document.getElementById("imp-add-cat").value;
+      const kitchen_station_id = document.getElementById("imp-add-station").value || null;
+      const is_veg = document.getElementById("imp-add-veg").value === "true";
+      const rawPrice = document.getElementById("imp-add-price").value;
+      const price = rawPrice === "" ? null : Number(rawPrice);
+      const description = document.getElementById("imp-add-desc").value.trim() || null;
+      if (!name || !category_id) return;
+      try {
+        await ApiClient.addMenuImportItem(jobId, {
+          category_id,
+          kitchen_station_id,
+          item_name: name,
+          description,
+          price,
+          is_veg,
+          is_selected: true
+        });
+        this.showToast(`Added '${name}' to import preview.`, "success");
+        await this.renderMenuImportPreviewModal(jobId, st);
+      } catch (err) {
+        this.showToast(err.message || "Failed to add item.", "danger");
+      }
+    });
+
+    document.getElementById("imp-prev-add-cat-btn").addEventListener("click", async () => {
+      const newName = prompt("Enter new category name:");
+      if (!newName || !newName.trim()) return;
+      try {
+        await ApiClient.updateMenuImportCategories(jobId, {
+          categories: [{ category_name: newName.trim() }]
+        });
+        this.showToast(`Created category '${newName.trim()}' in preview.`, "success");
+        await this.renderMenuImportPreviewModal(jobId, st);
+      } catch (err) {
+        this.showToast(err.message || "Failed to add category.", "danger");
+      }
+    });
+
+    document.getElementById("imp-prev-rename-cat-btn").addEventListener("click", async () => {
+      const targetId = st.categoryFilter || assignableCats[0]?.id || categories[0]?.id;
+      const catObj = categories.find((c) => c.id === targetId);
+      if (!catObj) return;
+      const newName = prompt(`Rename category "${catObj.category_name}" to:`, catObj.category_name);
+      if (!newName || !newName.trim() || newName.trim() === catObj.category_name) return;
+      try {
+        await ApiClient.updateMenuImportCategories(jobId, {
+          categories: [{ id: catObj.id, category_name: newName.trim() }]
+        });
+        this.showToast(`Renamed category to '${newName.trim()}'.`, "success");
+        await this.renderMenuImportPreviewModal(jobId, st);
+      } catch (err) {
+        this.showToast(err.message || "Failed to rename category.", "danger");
+      }
+    });
+
+    const selectAllEl = document.getElementById("imp-prev-select-all");
+    if (selectAllEl) {
+      selectAllEl.addEventListener("change", async (e) => {
+        const checked = e.target.checked;
+        try {
+          for (const { item } of filteredRows) {
+            if (item.is_selected !== checked) {
+              await ApiClient.updateMenuImportItem(jobId, item.id, { is_selected: checked });
+            }
+          }
+          await this.renderMenuImportPreviewModal(jobId, st);
+        } catch (err) {
+          this.showToast(err.message || "Failed to update selection.", "danger");
+        }
+      });
+    }
+
+    const bindRowUpdate = (selector, eventName, buildPayload) => {
+      container.querySelectorAll(selector).forEach((el) => {
+        el.addEventListener(eventName, async () => {
+          const itemId = el.dataset.id;
+          try {
+            await ApiClient.updateMenuImportItem(jobId, itemId, buildPayload(el));
+            await this.renderMenuImportPreviewModal(jobId, st);
+          } catch (err) {
+            this.showToast(err.message || "Failed to update item.", "danger");
+          }
+        });
+      });
+    };
+
+    bindRowUpdate(".imp-row-select", "change", (el) => ({ is_selected: el.checked }));
+    bindRowUpdate(".imp-row-name", "change", (el) => ({ item_name: el.value.trim() }));
+    bindRowUpdate(".imp-row-desc", "change", (el) => ({ description: el.value }));
+    bindRowUpdate(".imp-row-cat", "change", (el) => ({ category_id: el.value }));
+    bindRowUpdate(".imp-row-station", "change", (el) => ({ kitchen_station_id: el.value }));
+    bindRowUpdate(".imp-row-veg", "change", (el) => {
+      if (el.value === "null") return { clear_is_veg: true };
+      return { is_veg: el.value === "true" };
+    });
+    bindRowUpdate(".imp-row-price", "change", (el) => ({
+      price: el.value === "" ? undefined : Number(el.value)
+    }));
+
+    container.querySelectorAll(".imp-row-remove").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const itemId = btn.dataset.id;
+        try {
+          await ApiClient.updateMenuImportItem(jobId, itemId, { is_deleted: true, is_selected: false });
+          await this.renderMenuImportPreviewModal(jobId, st);
+        } catch (err) {
+          this.showToast(err.message || "Failed to remove item.", "danger");
+        }
+      });
+    });
+
+    document.getElementById("imp-prev-reject-btn").addEventListener("click", async () => {
+      try {
+        await ApiClient.rejectMenuImportJob(jobId);
+        if (this._lastUnresolvedImportJob?.id === jobId) {
+          this._lastUnresolvedImportJob = null;
+          this.renderAdminMenuSection();
+        }
+        this.closeModal();
+        this.showToast("Menu import discarded without modifying Menu Catalog.", "info");
+      } catch (err) {
+        this.showToast(err.message || "Failed to reject import.", "danger");
+      }
+    });
+
+    document.getElementById("imp-prev-confirm-btn").addEventListener("click", async () => {
+      if (blockedSelected.length > 0) {
+        this.showToast(
+          `${blockedSelected.length} selected item(s) still lack a category or price and will be skipped unless fixed first.`,
+          "warning"
+        );
+      }
+      const confirmBtn = document.getElementById("imp-prev-confirm-btn");
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "Saving to Catalog...";
+      try {
+        const res = await ApiClient.approveMenuImportJob(jobId, {
+          item_ids: validSelected.map(({ item }) => item.id),
+          kitchen_station_id: st.stationId || null,
+          tax_rate_percent: Number(st.taxRate ?? 5)
+        });
+        const refreshedJob = await ApiClient.getMenuImportJob(jobId).catch(() => null);
+        if (refreshedJob && ((refreshedJob.unresolved_items_count || 0) > 0 || (refreshedJob.failed_pages || 0) > 0)) {
+          this._lastUnresolvedImportJob = refreshedJob;
+        } else if (this._lastUnresolvedImportJob?.id === jobId) {
+          this._lastUnresolvedImportJob = null;
+        }
+        await this.renderMenuCatalogWorkspace({ silent: true });
+        this.renderMenuImportReportModal(summary, res);
+      } catch (err) {
+        this.showToast(err.message || "Failed to save approved items.", "danger");
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = `Confirm & Save ${validSelected.length} Dish(es)`;
+      }
+    });
+  },
+
+  renderMenuImportReportModal(previewSummary, approveResult) {
+    const modal = document.getElementById("main-modal");
+    const container = document.getElementById("modal-container");
+    modal.style.display = "flex";
+    container.style.maxWidth = "680px";
+    container.style.width = "92%";
+
+    container.innerHTML = `
+      <div class="modal-header">
+        <b>Menu Import Report</b>
+        <button type="button" style="border:none; background:none; font-size:20px; cursor:pointer;" onclick="App.closeModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="padding:12px 14px; background:${(approveResult.failed_pages ?? 0) > 0 || approveResult.job_status === "partially_completed" ? "#FEF3C7; color:#92400E" : "#DCFCE7; color:#166534"}; border-radius:8px; font-size:13px; margin-bottom:14px;">
+          ${this.escapeHtml(approveResult.message || "Menu import completed.")}
+          ${(approveResult.failed_pages ?? 0) > 0 ? `<div style="margin-top:4px; font-weight:600;">Warning: ${approveResult.failed_pages} page(s) had extraction errors and require retry before the menu is complete.</div>` : ""}
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; font-size:13px;">
+          <div style="padding:10px 12px; border:1px solid var(--border-color); border-radius:8px;">
+            <div style="font-weight:700; color:var(--primary); margin-bottom:6px;">Extraction &amp; Classification</div>
+            <div>Total pages: <b>${approveResult.total_pages ?? previewSummary.total_pages}</b></div>
+            <div>Processed pages: <b>${approveResult.processed_pages ?? previewSummary.processed_pages}</b></div>
+            <div>Pages via OCR: <b>${approveResult.ocr_pages ?? previewSummary.ocr_pages}</b></div>
+            <div>Failed pages: <b>${approveResult.failed_pages ?? previewSummary.failed_pages}</b></div>
+            <div>Detected categories: <b>${previewSummary.total_categories}</b></div>
+            <div>Detected dishes: <b>${previewSummary.total_items}</b> (${previewSummary.classified_items} classified)</div>
+          </div>
+          <div style="padding:10px 12px; border:1px solid var(--border-color); border-radius:8px;">
+            <div style="font-weight:700; color:var(--primary); margin-bottom:6px;">Validation &amp; Database Save</div>
+            <div>New categories created: <b>${approveResult.categories_created}</b></div>
+            <div>Dishes saved to catalog: <b>${approveResult.items_created}</b></div>
+            <div>Duplicates skipped: <b>${approveResult.items_skipped}</b></div>
+            <div>Items without prices: <b>${previewSummary.missing_price_items}</b></div>
+            <div>Uncertain / unclassified: <b>${previewSummary.uncertain_items}</b></div>
+            <div>Job status: <b>${this.escapeHtml(approveResult.job_status || "approved")}</b></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" onclick="App.closeModal()">Done &mdash; View Menu Catalog</button>
+      </div>
+    `;
   },
 
   confirmDeleteAllMenuItems() {
@@ -3242,6 +4049,8 @@ const App = {
     const modal = document.getElementById("main-modal");
     const container = document.getElementById("modal-container");
     modal.style.display = "flex";
+    container.style.maxWidth = "840px";
+    container.style.width = "95%";
 
     container.innerHTML = `
       <div class="modal-header">
@@ -3261,20 +4070,33 @@ const App = {
               <tr>
                 <th>Category</th>
                 <th>Dishes</th>
-                <th style="text-align:right;">Action</th>
+                <th>Move Dishes To</th>
+                <th style="text-align:right;">Actions</th>
               </tr>
             </thead>
             <tbody>
               ${categories.length === 0 ? `
-                <tr><td colspan="3" style="text-align:center; color:var(--text-muted); padding:20px;">No categories found.</td></tr>
+                <tr><td colspan="4" style="text-align:center; color:var(--text-muted); padding:20px;">No categories found.</td></tr>
               ` : categories.map((c) => {
                 const cnt = countByCatId[c.id] || 0;
+                const otherCats = categories.filter((oc) => oc.id !== c.id);
                 return `
                   <tr>
                     <td><b>${this.escapeHtml(c.name)}</b></td>
                     <td>${cnt}</td>
-                    <td style="text-align:right;">
-                      <button type="button" class="btn btn-danger-outline btn-sm" onclick="App.deleteCategoryFromManager('${this.escapeHtml(c.id)}', '${this.escapeHtml(c.name)}', ${cnt})">Delete</button>
+                    <td>
+                      ${otherCats.length > 0 ? `
+                        <div style="display:flex; gap:6px; align-items:center;">
+                          <select class="form-control merge-cat-target" data-source-id="${this.escapeHtml(c.id)}" style="max-width:160px; padding:4px 6px; font-size:12px;">
+                            ${otherCats.map((oc) => `<option value="${this.escapeHtml(oc.id)}">${this.escapeHtml(oc.name)}</option>`).join("")}
+                          </select>
+                          <button type="button" class="btn btn-outline btn-sm" onclick="App.mergeCategoryFromManager('${this.escapeHtml(c.id)}', '${this.escapeHtml(c.name).replace(/'/g, "\\'")}')">Move &amp; Remove</button>
+                        </div>
+                      ` : `<span style="font-size:12px; color:var(--text-muted);">-</span>`}
+                    </td>
+                    <td style="text-align:right; white-space:nowrap;">
+                      <button type="button" class="btn btn-outline btn-sm" onclick="App.renameCategoryFromManager('${this.escapeHtml(c.id)}', '${this.escapeHtml(c.name).replace(/'/g, "\\'")}')">Rename</button>
+                      <button type="button" class="btn btn-danger-outline btn-sm" onclick="App.deleteCategoryFromManager('${this.escapeHtml(c.id)}', '${this.escapeHtml(c.name).replace(/'/g, "\\'")}', ${cnt})">Delete</button>
                     </td>
                   </tr>
                 `;
@@ -3306,6 +4128,40 @@ const App = {
         await this.renderMenuCatalogWorkspace({ silent: true });
         this.showManageCategoriesModal();
       });
+    }
+  },
+
+  async renameCategoryFromManager(categoryId, currentName) {
+    const nextName = prompt(`Rename category "${currentName}" to:`, currentName);
+    if (!nextName || !nextName.trim() || nextName.trim() === currentName) return;
+    try {
+      await ApiClient.updateMenuCategory(categoryId, { name: nextName.trim() });
+      this.showToast(`Renamed category to "${nextName.trim()}".`, "success");
+      await this.renderMenuCatalogWorkspace({ silent: true });
+      this.showManageCategoriesModal();
+    } catch (err) {
+      this.showToast(err.message || "Failed to rename category", "danger");
+    }
+  },
+
+  async mergeCategoryFromManager(sourceId, sourceName) {
+    const sel = document.querySelector(`.merge-cat-target[data-source-id="${sourceId}"]`);
+    const targetId = sel?.value;
+    if (!targetId) return;
+    const targetLabel = sel.options[sel.selectedIndex]?.text || "selected category";
+    if (!confirm(`Move all dishes from "${sourceName}" into "${targetLabel}" and remove "${sourceName}"?`)) {
+      return;
+    }
+    try {
+      const res = await ApiClient.mergeMenuCategory(sourceId, targetId);
+      this.showToast(res.message || `Moved dishes into "${targetLabel}".`, "success");
+      if (this._adminState?.menuCategoryFilter === sourceId) {
+        this._adminState.menuCategoryFilter = targetId;
+      }
+      await this.renderMenuCatalogWorkspace({ silent: true });
+      this.showManageCategoriesModal();
+    } catch (err) {
+      this.showToast(err.message || "Failed to merge category", "danger");
     }
   },
 
@@ -5602,6 +6458,11 @@ const App = {
 
   closeModal() {
     document.getElementById("main-modal").style.display = "none";
+    const container = document.getElementById("modal-container");
+    if (container) {
+      container.style.maxWidth = "";
+      container.style.width = "";
+    }
   },
 
   _buildAdminCredentialsFieldsHtml(currentUsername, prefix = "admin") {

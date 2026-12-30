@@ -34,8 +34,21 @@ class FoodCategoryBase(BaseModel):
 class FoodCategoryCreate(FoodCategoryBase):
     pass
 
+
+class FoodCategoryUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    display_order: Optional[int] = None
+    icon: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class FoodCategoryMergeRequest(BaseModel):
+    target_category_id: str
+
+
 class FoodCategoryResponse(FoodCategoryBase):
     id: str
+    item_count: int = 0
 
     class Config:
         from_attributes = True
@@ -111,7 +124,7 @@ class OrderCreate(BaseModel):
 
 class OrderItemResponse(BaseModel):
     id: str
-    menu_item_id: str
+    menu_item_id: Optional[str] = None
     item_name: str
     variant_name: Optional[str] = None
     quantity: int

@@ -380,8 +380,12 @@ class ApiClient {
   }
 
   // Menu
-  static getMenuCategories() {
-    return this.request("/menu/categories");
+  static getMenuCategories(options = {}) {
+    const params = new URLSearchParams();
+    if (options.nonEmptyOnly) params.append("non_empty_only", "true");
+    if (options.availableOnly) params.append("available_only", "true");
+    const qs = params.toString();
+    return this.request(`/menu/categories${qs ? `?${qs}` : ""}`);
   }
 
   static getMenuItems(categoryId = null) {
@@ -402,6 +406,20 @@ class ApiClient {
     return this.request("/menu/categories", {
       method: "POST",
       body: JSON.stringify(payload)
+    });
+  }
+
+  static updateMenuCategory(categoryId, payload) {
+    return this.request(`/menu/categories/${categoryId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+  }
+
+  static mergeMenuCategory(categoryId, targetCategoryId) {
+    return this.request(`/menu/categories/${categoryId}/merge`, {
+      method: "POST",
+      body: JSON.stringify({ target_category_id: targetCategoryId })
     });
   }
 
@@ -437,51 +455,73 @@ class ApiClient {
     });
   }
 
-  static async importMenuPdf(file, options = {}) {
-    const formData = new FormData();
-    formData.append("file", file);
-    if (options.kitchen_station_id) {
-      formData.append("kitchen_station_id", options.kitchen_station_id);
-    }
-    if (options.tax_rate_percent !== undefined && options.tax_rate_percent !== null) {
-      formData.append("tax_rate_percent", String(options.tax_rate_percent));
-    }
+  static async _postMultipart(endpoint, buildFormData, fallbackError, _retried = false) {
     const token = this.getToken();
-    const res = await fetch(`${API_BASE_URL}/menu/import-pdf`, {
+    const res = await fetch(`${API_BASE_URL}${endpoint}`, {
       method: "POST",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
-      body: formData
+      body: buildFormData()
     });
+    if (res.status === 401) {
+      if (!_retried) {
+        const refreshed = await this.refreshSession();
+        if (refreshed === true) {
+          return this._postMultipart(endpoint, buildFormData, fallbackError, true);
+        }
+        if (refreshed === null) {
+          throw new Error("Server unreachable. Session preserved.");
+        }
+      }
+      this.logout();
+      throw new Error("Session expired. Please log in again.");
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.detail || "Failed to import menu PDF");
+      throw new Error(data.detail || fallbackError);
     }
     return data;
   }
 
+  static async importMenuPdf(file, options = {}) {
+    return this._postMultipart(
+      "/menu/import-pdf",
+      () => {
+        const formData = new FormData();
+        formData.append("file", file);
+        if (options.kitchen_station_id) {
+          formData.append("kitchen_station_id", options.kitchen_station_id);
+        }
+        if (options.tax_rate_percent !== undefined && options.tax_rate_percent !== null) {
+          formData.append("tax_rate_percent", String(options.tax_rate_percent));
+        }
+        return formData;
+      },
+      "Failed to import menu PDF"
+    );
+  }
+
   static async uploadMenuImportPdf(file, options = {}) {
-    const formData = new FormData();
-    formData.append("file", file);
-    if (options.kitchen_station_id) {
-      formData.append("kitchen_station_id", options.kitchen_station_id);
-    }
-    if (options.tax_rate_percent !== undefined && options.tax_rate_percent !== null) {
-      formData.append("tax_rate_percent", String(options.tax_rate_percent));
-    }
-    if (options.ocr_languages) {
-      formData.append("ocr_languages", options.ocr_languages);
-    }
-    const token = this.getToken();
-    const res = await fetch(`${API_BASE_URL}/menu-import/upload`, {
-      method: "POST",
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      body: formData
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.detail || "Failed to upload menu PDF");
-    }
-    return data;
+    return this._postMultipart(
+      "/menu-import/upload",
+      () => {
+        const formData = new FormData();
+        formData.append("file", file);
+        if (options.kitchen_station_id) {
+          formData.append("kitchen_station_id", options.kitchen_station_id);
+        }
+        if (options.tax_rate_percent !== undefined && options.tax_rate_percent !== null) {
+          formData.append("tax_rate_percent", String(options.tax_rate_percent));
+        }
+        if (options.ocr_languages) {
+          formData.append("ocr_languages", options.ocr_languages);
+        }
+        if (options.auto_import !== undefined) {
+          formData.append("auto_import", options.auto_import ? "true" : "false");
+        }
+        return formData;
+      },
+      "Failed to upload menu PDF"
+    );
   }
 
   static getMenuImportJob(jobId) {
@@ -511,6 +551,13 @@ class ApiClient {
     });
   }
 
+  static addMenuImportItem(jobId, payload) {
+    return this.request(`/menu-import/${jobId}/items`, {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  }
+
   static approveMenuImportJob(jobId, payload = {}) {
     return this.request(`/menu-import/${jobId}/approve`, {
       method: "POST",
@@ -524,8 +571,8 @@ class ApiClient {
     });
   }
 
-  static retryMenuImportJob(jobId) {
-    return this.request(`/menu-import/${jobId}/retry`, {
+  static retryMenuImportJob(jobId, failedOnly = true, autoImport = false) {
+    return this.request(`/menu-import/${jobId}/retry?failed_only=${failedOnly ? "true" : "false"}&auto_import=${autoImport ? "true" : "false"}`, {
       method: "POST"
     });
   }

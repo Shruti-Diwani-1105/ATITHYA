@@ -55,6 +55,30 @@ def _ensure_schema_columns(bind=None):
             if col["name"] == "menu_item_id" and not col.get("nullable", True):
                 alter_statements.append("ALTER TABLE order_items ALTER COLUMN menu_item_id DROP NOT NULL")
 
+    if "menu_import_items" in table_names:
+        existing_cols = {col["name"] for col in inspector.get_columns("menu_import_items")}
+        if "kitchen_station_id" not in existing_cols:
+            alter_statements.append("ALTER TABLE menu_import_items ADD COLUMN kitchen_station_id VARCHAR(36) NULL")
+
+    # Clean up unmapped NOT NULL columns without defaults left over on SQLite tables
+    if target_bind.dialect.name == "sqlite":
+        for tbl_name, table_obj in Base.metadata.tables.items():
+            if tbl_name not in table_names:
+                continue
+            model_col_names = {c.name for c in table_obj.columns}
+            indexed_cols = set()
+            for idx in inspector.get_indexes(tbl_name):
+                indexed_cols.update(idx.get("column_names") or [])
+            for col in inspector.get_columns(tbl_name):
+                cname = col["name"]
+                if (
+                    cname not in model_col_names
+                    and cname not in indexed_cols
+                    and not col.get("nullable", True)
+                    and col.get("default") is None
+                ):
+                    alter_statements.append(f'ALTER TABLE "{tbl_name}" DROP COLUMN "{cname}"')
+
     if alter_statements:
         with target_bind.begin() as conn:
             for stmt in alter_statements:
@@ -172,57 +196,50 @@ def init_db(db: Session):
             t = Table(table_number=tnum, seating_capacity=cap, category=cat, status="available")
             db.add(t)
 
-    # 7. Seed Food Categories & Menu Items
-    food_cats = [
-        ("Starters", 1, "utensils"),
-        ("Main Course", 2, "drumstick-bite"),
-        ("Breads & Rice", 3, "bread-slice"),
-        ("Beverages", 4, "glass-martini"),
-        ("Desserts", 5, "ice-cream")
-    ]
-    existing_food_cats = {fc.name: fc for fc in db.query(FoodCategory).all()}
-    fcat_dict = {}
-    for name, order, icon in food_cats:
-        fc = existing_food_cats.get(name)
-        if not fc:
-            fc = FoodCategory(name=name, display_order=order, icon=icon, is_active=True)
-            db.add(fc)
-            db.flush()
-        fcat_dict[name] = fc
+    # 7. Seed Food Categories & Menu Items (only when the catalog has no dishes yet)
+    if db.query(MenuItem).count() == 0:
+        food_cats = [
+            ("Starters", 1, "utensils"),
+            ("Main Course", 2, "drumstick-bite"),
+            ("Breads & Rice", 3, "bread-slice"),
+            ("Beverages", 4, "glass-martini"),
+            ("Desserts", 5, "ice-cream")
+        ]
+        existing_food_cats = {fc.name: fc for fc in db.query(FoodCategory).all()}
+        fcat_dict = {}
+        for name, order, icon in food_cats:
+            fc = existing_food_cats.get(name)
+            if not fc:
+                fc = FoodCategory(name=name, display_order=order, icon=icon, is_active=True)
+                db.add(fc)
+                db.flush()
+            fcat_dict[name] = fc
 
-    menu_seed = [
-        ("Paneer Tikka Angara", "STAR-01", "Cottage cheese marinated in royal spices & roasted in clay tandoor", 32000, "Starters", "MAIN", True),
-        ("Dal Makhani Bukhara", "MAIN-01", "Black lentils slow-cooked overnight with churned butter and cream", 36000, "Main Course", "MAIN", True),
-        ("Paneer Butter Masala", "MAIN-03", "Cubes of fresh paneer in aromatic tomato cashew nut gravy", 38000, "Main Course", "MAIN", True),
-        ("Butter Garlic Naan", "BRD-01", "Crisp refined flour bread baked in tandoor with roasted garlic", 9000, "Breads & Rice", "MAIN", True),
-        ("Dum Dum Biryani", "BRD-02", "Long grain basmati rice layered with fragrant saffron spices", 45000, "Breads & Rice", "MAIN", True),
-        ("Woodfired Margherita Pizza", "BAK-01", "Classic Neapolitan crust with san marzano sauce & fresh mozzarella", 49000, "Main Course", "BAKE", True),
-        ("Cold Brew Iced Latte", "BEV-01", "Slow-steeped Arabica coffee poured over chilled milk and vanilla", 22000, "Beverages", "BEV", True),
-        ("Fresh Royal Mint Mojito", "BEV-02", "Muddled fresh mint leaves, zesty lime and crushed ice", 18000, "Beverages", "BEV", True),
-        ("Warm Belgium Brownie Sundae", "DES-01", "Decadent dark chocolate brownie crowned with vanilla gelato", 26000, "Desserts", "DESSERT", True)
-    ]
+        menu_seed = [
+            ("Paneer Tikka Angara", "STAR-01", "Cottage cheese marinated in royal spices & roasted in clay tandoor", 32000, "Starters", "MAIN", True),
+            ("Dal Makhani Bukhara", "MAIN-01", "Black lentils slow-cooked overnight with churned butter and cream", 36000, "Main Course", "MAIN", True),
+            ("Paneer Butter Masala", "MAIN-03", "Cubes of fresh paneer in aromatic tomato cashew nut gravy", 38000, "Main Course", "MAIN", True),
+            ("Butter Garlic Naan", "BRD-01", "Crisp refined flour bread baked in tandoor with roasted garlic", 9000, "Breads & Rice", "MAIN", True),
+            ("Dum Dum Biryani", "BRD-02", "Long grain basmati rice layered with fragrant saffron spices", 45000, "Breads & Rice", "MAIN", True),
+            ("Woodfired Margherita Pizza", "BAK-01", "Classic Neapolitan crust with san marzano sauce & fresh mozzarella", 49000, "Main Course", "BAKE", True),
+            ("Cold Brew Iced Latte", "BEV-01", "Slow-steeped Arabica coffee poured over chilled milk and vanilla", 22000, "Beverages", "BEV", True),
+            ("Fresh Royal Mint Mojito", "BEV-02", "Muddled fresh mint leaves, zesty lime and crushed ice", 18000, "Beverages", "BEV", True),
+            ("Warm Belgium Brownie Sundae", "DES-01", "Decadent dark chocolate brownie crowned with vanilla gelato", 26000, "Desserts", "DESSERT", True)
+        ]
 
-    existing_menu_items = {m.code: m for m in db.query(MenuItem).all()}
-    # Remove any non-veg dishes if unreferenced, or mark unavailable if referenced in past orders
-    for item in list(existing_menu_items.values()):
-        if not item.is_veg:
-            if not item.order_items:
-                db.delete(item)
-                existing_menu_items.pop(item.code, None)
-            else:
-                item.is_available = False
+        existing_menu_items = {m.code: m for m in db.query(MenuItem).all()}
 
-    for name, code, desc, price_paise, fcname, stcode, is_veg in menu_seed:
-        if code not in existing_menu_items:
-            mi = MenuItem(
-                name=name, code=code, description=desc, base_price_paise=price_paise,
-                tax_rate_percent=5.0, is_veg=is_veg, is_available=True,
-                category_id=fcat_dict[fcname].id,
-                kitchen_station_id=station_dict[stcode].id
-            )
-            db.add(mi)
+        for name, code, desc, price_paise, fcname, stcode, is_veg in menu_seed:
+            if code not in existing_menu_items:
+                mi = MenuItem(
+                    name=name, code=code, description=desc, base_price_paise=price_paise,
+                    tax_rate_percent=5.0, is_veg=is_veg, is_available=True,
+                    category_id=fcat_dict[fcname].id,
+                    kitchen_station_id=station_dict[stcode].id
+                )
+                db.add(mi)
 
-    db.flush()
+        db.flush()
 
     # 7b. Seed initial Disease & Dietary Profiles (only if empty)
     if db.query(Disease).count() == 0:

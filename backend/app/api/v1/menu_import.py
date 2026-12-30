@@ -6,7 +6,7 @@ from typing import Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from backend.app.api.deps import RequireRoles, get_db
 from backend.app.auth.security import decode_token
@@ -25,6 +25,7 @@ from backend.app.schemas.menu_import import (
     CategoriesBatchUpdateRequest,
     MenuImportApproveRequest,
     MenuImportCategoryResponse,
+    MenuImportItemCreateRequest,
     MenuImportItemResponse,
     MenuImportItemUpdateRequest,
     MenuImportJobResponse,
@@ -32,20 +33,121 @@ from backend.app.schemas.menu_import import (
     MenuImportPreviewSummary,
     MenuImportVariantSchema,
 )
+from backend.app.services.menu_import.duplicate_detector import normalize_menu_text
 from backend.app.services.menu_import.pdf_validator import PDFValidationError, validate_pdf_bytes
-from backend.app.services.menu_import.pipeline import process_menu_import_job
-from backend.app.services.menu_pdf_parser import infer_station_code
+from backend.app.services.menu_import.pipeline import (
+    get_job_live_progress,
+    load_page_cache_meta,
+    persist_import_items_to_catalog,
+    process_menu_import_job,
+)
+from backend.app.services.menu_pdf_parser import (
+    generate_unique_menu_code,
+    infer_station_code,
+    resolve_kitchen_station,
+)
 from backend.app.sockets.connection_manager import manager
 
 router = APIRouter(prefix="/menu-import", tags=["Menu PDF Import"])
 
 
-def _run_job_in_background(job_id: str) -> None:
+def _run_job_in_background(job_id: str, retry_failed_only: bool = False, auto_import: bool = False) -> None:
     db = SessionLocal()
     try:
-        process_menu_import_job(db, job_id)
+        process_menu_import_job(
+            db,
+            job_id,
+            retry_failed_only=retry_failed_only,
+            auto_import=auto_import,
+        )
     finally:
         db.close()
+
+
+def _serialize_job_status(db: Session, job: MenuImportJob) -> MenuImportJobResponse:
+    pages = job.pages or []
+    live = get_job_live_progress(job.id)
+    digital_db = sum(1 for p in pages if p.extraction_method == "digital")
+    ocr_db = sum(1 for p in pages if p.extraction_method in ("ocr", "hybrid"))
+    failed_db = sum(1 for p in pages if p.extraction_status == "failed")
+    completed_db = sum(1 for p in pages if p.extraction_status == "completed")
+
+    resp = MenuImportJobResponse.model_validate(job)
+    if live:
+        resp.total_pages = live.get("total_pages") or resp.total_pages
+        resp.completed_pages = int(live.get("completed_pages", completed_db))
+        resp.processed_pages = max(resp.processed_pages, resp.completed_pages)
+        resp.processing_pages = list(live.get("processing_pages") or [])
+        resp.digital_pages = int(live.get("digital_pages", digital_db))
+        resp.ocr_pages = int(live.get("ocr_pages", ocr_db))
+        resp.failed_pages = int(live.get("failed_pages", failed_db))
+        resp.items_extracted_so_far = int(live.get("items_extracted_so_far", 0))
+        resp.current_stage = str(live.get("current_stage") or job.processing_status)
+        resp.processing_time_ms = live.get("processing_time_ms")
+        resp.auto_imported = bool(live.get("auto_imported", False))
+        resp.saved_items_count = int(live.get("saved_items_count", 0))
+        resp.categories_created_count = int(live.get("categories_created_count", 0))
+        resp.duplicate_skipped_count = int(live.get("duplicate_skipped_count", 0))
+        resp.missing_price_count = int(live.get("missing_price_count", 0))
+        resp.needs_category_count = int(live.get("needs_category_count", 0))
+        resp.possible_duplicate_count = int(live.get("possible_duplicate_count", 0))
+        resp.unresolved_items_count = int(live.get("unresolved_items_count", 0))
+        if live.get("parser_engine"):
+            resp.parser_engine = str(live["parser_engine"])
+        if live.get("fallback_reason"):
+            resp.fallback_reason = str(live["fallback_reason"])
+    else:
+        cache_meta = load_page_cache_meta(f"{job.file_path}.pages_cache.json")
+        if cache_meta.get("parser_engine"):
+            resp.parser_engine = str(cache_meta["parser_engine"])
+        if cache_meta.get("fallback_reason"):
+            resp.fallback_reason = str(cache_meta["fallback_reason"])
+        resp.completed_pages = completed_db
+        resp.digital_pages = digital_db
+        resp.ocr_pages = ocr_db
+        resp.failed_pages = failed_db
+        resp.current_stage = job.processing_status
+        if job.processing_status in ("ready_for_review", "partially_completed", "approved"):
+            active_items = (
+                db.query(MenuImportItem)
+                .options(joinedload(MenuImportItem.category))
+                .filter(MenuImportItem.import_job_id == job.id, MenuImportItem.is_deleted == False)
+                .all()
+            )
+            resp.items_extracted_so_far = len(active_items)
+            resp.saved_items_count = sum(
+                1 for it in active_items if it.review_status == "approved" and it.approved_menu_item_id
+            )
+            resp.duplicate_skipped_count = sum(
+                1 for it in active_items if it.review_status == "approved" and not it.approved_menu_item_id
+            )
+            resp.missing_price_count = sum(
+                1
+                for it in active_items
+                if it.review_status != "approved"
+                and (it.price_paise is None or "missing_price" in (it.validation_flags or []))
+            )
+            resp.needs_category_count = sum(
+                1
+                for it in active_items
+                if it.review_status != "approved"
+                and (
+                    bool(it.category and it.category.is_unclassified)
+                    or "unclassified_category" in (it.validation_flags or [])
+                    or "uncertain_category" in (it.validation_flags or [])
+                )
+            )
+            resp.possible_duplicate_count = sum(
+                1
+                for it in active_items
+                if it.duplicate_group_id is not None
+                or it.duplicate_of_item_id is not None
+                or "possible_duplicate" in (it.validation_flags or [])
+                or "existing_catalog_match" in (it.validation_flags or [])
+            )
+            resp.unresolved_items_count = sum(1 for it in active_items if it.review_status != "approved")
+            resp.auto_imported = resp.saved_items_count > 0 or job.processing_status == "approved"
+    return resp
 
 
 def _get_job_or_404(db: Session, job_id: str) -> MenuImportJob:
@@ -55,11 +157,30 @@ def _get_job_or_404(db: Session, job_id: str) -> MenuImportJob:
     return job
 
 
-def _serialize_item(item: MenuImportItem, category_name: Optional[str] = None) -> MenuImportItemResponse:
+def _serialize_item(
+    item: MenuImportItem,
+    category_name: Optional[str] = None,
+    stations: Optional[List[KitchenStation]] = None,
+    station_by_code: Optional[Dict[str, KitchenStation]] = None,
+    default_station: Optional[KitchenStation] = None,
+) -> MenuImportItemResponse:
+    cat_nm = category_name or (item.category.category_name if item.category else None)
+    resolved_station = None
+    if stations and station_by_code is not None:
+        resolved_station = resolve_kitchen_station(
+            item.kitchen_station_id,
+            default_station,
+            cat_nm or "",
+            item.item_name,
+            stations,
+            station_by_code,
+        )
     return MenuImportItemResponse(
         id=item.id,
         category_id=item.category_id,
-        category_name=category_name or (item.category.category_name if item.category else None),
+        category_name=cat_nm,
+        kitchen_station_id=resolved_station.id if resolved_station else item.kitchen_station_id,
+        kitchen_station_name=resolved_station.name if resolved_station else None,
         item_name=item.item_name,
         description=item.description,
         price=item.price,
@@ -99,6 +220,7 @@ async def upload_menu_pdf(
     kitchen_station_id: Optional[str] = Form(None),
     tax_rate_percent: float = Form(5.0),
     ocr_languages: Optional[str] = Form(None),
+    auto_import: bool = Form(False),
     current_user: User = Depends(RequireRoles(["admin"])),
     db: Session = Depends(get_db),
 ):
@@ -146,13 +268,15 @@ async def upload_menu_pdf(
     db.commit()
     db.refresh(job)
 
-    background_tasks.add_task(_run_job_in_background, job.id)
-    return job
+    background_tasks.add_task(_run_job_in_background, job.id, False, auto_import)
+    resp = _serialize_job_status(db, job)
+    resp.auto_imported = bool(auto_import)
+    return resp
 
 
 @router.get("/{job_id}", response_model=MenuImportJobResponse, dependencies=[Depends(RequireRoles(["admin"]))])
 def get_import_job_status(job_id: str, db: Session = Depends(get_db)):
-    return _get_job_or_404(db, job_id)
+    return _serialize_job_status(db, _get_job_or_404(db, job_id))
 
 
 @router.get("/{job_id}/pdf")
@@ -184,6 +308,10 @@ def get_import_job_pdf(
 @router.get("/{job_id}/preview", response_model=MenuImportPreviewResponse, dependencies=[Depends(RequireRoles(["admin"]))])
 def get_import_job_preview(job_id: str, db: Session = Depends(get_db)):
     job = _get_job_or_404(db, job_id)
+    stations = db.query(KitchenStation).filter(KitchenStation.is_active == True).all()
+    station_by_code: Dict[str, KitchenStation] = {s.code.upper(): s for s in stations}
+    default_station = next((s for s in stations if s.id == job.kitchen_station_id), None) if job.kitchen_station_id else None
+
     cats = (
         db.query(MenuImportCategory)
         .filter(
@@ -195,7 +323,7 @@ def get_import_job_preview(job_id: str, db: Session = Depends(get_db)):
     )
 
     cat_responses: List[MenuImportCategoryResponse] = []
-    high_cnt = med_cnt = low_cnt = missing_price_cnt = dup_cnt = unclassified_cnt = total_items = 0
+    high_cnt = med_cnt = low_cnt = missing_price_cnt = dup_cnt = unclassified_cnt = uncertain_cnt = total_items = classified_cnt = ready_cnt = 0
 
     for cat in cats:
         active_items = [i for i in cat.items if not i.is_deleted]
@@ -210,14 +338,32 @@ def get_import_job_preview(job_id: str, db: Session = Depends(get_db)):
                 low_cnt += 1
 
             flags = item.validation_flags or []
-            if item.price_paise is None or "missing_price" in flags:
+            has_missing_price = item.price_paise is None or "missing_price" in flags
+            if has_missing_price:
                 missing_price_cnt += 1
-            if item.duplicate_group_id or "possible_duplicate" in flags:
+            if item.duplicate_group_id or item.duplicate_of_item_id or "possible_duplicate" in flags or "existing_catalog_match" in flags:
                 dup_cnt += 1
-            if cat.is_unclassified or "unclassified_category" in flags:
+            is_unclass = cat.is_unclassified or "unclassified_category" in flags
+            if is_unclass:
                 unclassified_cnt += 1
+            else:
+                classified_cnt += 1
 
-            serialized_items.append(_serialize_item(item, category_name=cat.category_name))
+            if is_unclass or "uncertain_category" in flags or item.review_status == "needs_review":
+                uncertain_cnt += 1
+
+            if item.is_selected and not is_unclass and item.price_paise is not None and item.review_status != "approved":
+                ready_cnt += 1
+
+            serialized_items.append(
+                _serialize_item(
+                    item,
+                    category_name=cat.category_name,
+                    stations=stations,
+                    station_by_code=station_by_code,
+                    default_station=default_station,
+                )
+            )
 
         cat_responses.append(
             MenuImportCategoryResponse(
@@ -233,18 +379,38 @@ def get_import_job_preview(job_id: str, db: Session = Depends(get_db)):
             )
         )
 
+    pages = job.pages or []
+    ocr_pages = sum(1 for p in pages if p.extraction_method in ("ocr", "hybrid"))
+    completed_pages = sum(1 for p in pages if p.extraction_status == "completed")
+    failed_pages_list = [p for p in pages if p.extraction_status == "failed"]
+    failed_errors = [
+        f"Page {p.page_number}: {p.error_message or 'Extraction failed'}"
+        for p in failed_pages_list
+    ]
+
+    job_resp = _serialize_job_status(db, job)
     summary = MenuImportPreviewSummary(
+        total_pages=job.total_pages or len(pages),
+        processed_pages=completed_pages if pages else job.processed_pages,
+        ocr_pages=ocr_pages,
+        failed_pages=len(failed_pages_list),
+        failed_page_errors=failed_errors,
         total_categories=len(cat_responses),
         total_items=total_items,
+        classified_items=classified_cnt,
+        ready_to_import_items=ready_cnt,
         high_confidence_items=high_cnt,
         medium_confidence_items=med_cnt,
         low_confidence_items=low_cnt,
         missing_price_items=missing_price_cnt,
         duplicate_flagged_items=dup_cnt,
         unclassified_items=unclassified_cnt,
+        uncertain_items=uncertain_cnt,
+        parser_engine=job_resp.parser_engine,
+        fallback_reason=job_resp.fallback_reason,
     )
 
-    return MenuImportPreviewResponse(job=job, summary=summary, categories=cat_responses)
+    return MenuImportPreviewResponse(job=job_resp, summary=summary, categories=cat_responses)
 
 
 @router.put("/{job_id}/categories", response_model=MenuImportPreviewResponse, dependencies=[Depends(RequireRoles(["admin"]))])
@@ -283,8 +449,20 @@ def update_import_categories(
             )
             if not cat:
                 raise HTTPException(status_code=404, detail=f"Category {entry.id} not found.")
+            was_unclassified = cat.is_unclassified
             cat.category_name = clean_name
             cat.is_unclassified = False
+            if was_unclassified:
+                for it in cat.items:
+                    it.validation_flags = [
+                        f for f in (it.validation_flags or [])
+                        if f not in ("unclassified_category", "uncertain_category")
+                    ]
+                    it.category_confidence = 1.0
+                    has_issues = bool(it.validation_flags) or it.price_paise is None
+                    if it.review_status not in ("approved", "merged"):
+                        it.review_status = "needs_review" if has_issues else "pending"
+                    it.is_selected = True
             if entry.display_order is not None:
                 cat.display_order = entry.display_order
             if entry.is_deleted is not None:
@@ -305,6 +483,73 @@ def update_import_categories(
     return get_import_job_preview(job_id, db)
 
 
+@router.post("/{job_id}/items", response_model=MenuImportItemResponse, dependencies=[Depends(RequireRoles(["admin"]))])
+def add_import_item(
+    job_id: str,
+    payload: MenuImportItemCreateRequest,
+    db: Session = Depends(get_db),
+):
+    """Allow an administrator to add a missing menu item into the import preview before saving."""
+    job = _get_job_or_404(db, job_id)
+    cat = (
+        db.query(MenuImportCategory)
+        .filter(
+            MenuImportCategory.id == payload.category_id,
+            MenuImportCategory.import_job_id == job_id,
+            MenuImportCategory.is_deleted == False,
+        )
+        .first()
+    )
+    if not cat:
+        raise HTTPException(status_code=400, detail="Invalid category_id.")
+
+    if payload.kitchen_station_id:
+        station = db.query(KitchenStation).filter(KitchenStation.id == payload.kitchen_station_id).first()
+        if not station:
+            raise HTTPException(status_code=400, detail="Invalid kitchen_station_id.")
+
+    clean_name = payload.item_name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Item name cannot be empty.")
+
+    paise = int(round(payload.price * 100)) if payload.price is not None else None
+    price_val = round(paise / 100.0, 2) if paise is not None else None
+    flags: List[str] = []
+    if paise is None:
+        flags.append("missing_price")
+    if cat.is_unclassified:
+        flags.append("unclassified_category")
+
+    item = MenuImportItem(
+        import_job_id=job.id,
+        category_id=cat.id,
+        kitchen_station_id=payload.kitchen_station_id or job.kitchen_station_id,
+        item_name=clean_name,
+        description=(payload.description or "").strip() or None,
+        price=price_val,
+        price_paise=paise,
+        confidence=1.0 if not flags else 0.70,
+        name_confidence=1.0,
+        price_confidence=1.0 if paise is not None else 0.0,
+        category_confidence=1.0 if not cat.is_unclassified else 0.35,
+        source_page=cat.source_page,
+        review_status="needs_review" if flags else "pending",
+        is_veg=payload.is_veg,
+        spice_level=(payload.spice_level or "").strip() or None,
+        serving_size=(payload.serving_size or "").strip() or None,
+        item_code=(payload.item_code or "").strip() or None,
+        validation_flags=flags,
+        is_selected=payload.is_selected and not cat.is_unclassified,
+    )
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    stations = db.query(KitchenStation).filter(KitchenStation.is_active == True).all()
+    station_by_code = {s.code.upper(): s for s in stations}
+    default_station = next((s for s in stations if s.id == job.kitchen_station_id), None) if job.kitchen_station_id else None
+    return _serialize_item(item, category_name=cat.category_name, stations=stations, station_by_code=station_by_code, default_station=default_station)
+
+
 @router.put("/{job_id}/items/{item_id}", response_model=MenuImportItemResponse, dependencies=[Depends(RequireRoles(["admin"]))])
 def update_import_item(
     job_id: str,
@@ -312,7 +557,7 @@ def update_import_item(
     payload: MenuImportItemUpdateRequest,
     db: Session = Depends(get_db),
 ):
-    _get_job_or_404(db, job_id)
+    job = _get_job_or_404(db, job_id)
     item = (
         db.query(MenuImportItem)
         .filter(MenuImportItem.id == item_id, MenuImportItem.import_job_id == job_id)
@@ -369,10 +614,21 @@ def update_import_item(
         if not cat:
             raise HTTPException(status_code=400, detail="Invalid category_id.")
         item.category_id = cat.id
-        flags = [f for f in (item.validation_flags or []) if f != "unclassified_category"]
-        item.validation_flags = flags
         if not cat.is_unclassified:
+            item.validation_flags = [
+                f for f in (item.validation_flags or [])
+                if f not in ("unclassified_category", "uncertain_category")
+            ]
             item.category_confidence = 1.0
+
+    if payload.kitchen_station_id is not None:
+        if payload.kitchen_station_id == "":
+            item.kitchen_station_id = None
+        else:
+            station = db.query(KitchenStation).filter(KitchenStation.id == payload.kitchen_station_id).first()
+            if not station:
+                raise HTTPException(status_code=400, detail="Invalid kitchen_station_id.")
+            item.kitchen_station_id = station.id
 
     if payload.item_name is not None:
         clean_name = payload.item_name.strip()
@@ -391,7 +647,9 @@ def update_import_item(
         item.price_confidence = 1.0
         item.validation_flags = [f for f in (item.validation_flags or []) if f != "missing_price"]
 
-    if payload.is_veg is not None:
+    if payload.clear_is_veg:
+        item.is_veg = None
+    elif payload.is_veg is not None:
         item.is_veg = payload.is_veg
     if payload.spice_level is not None:
         item.spice_level = payload.spice_level.strip() or None
@@ -399,8 +657,6 @@ def update_import_item(
         item.serving_size = payload.serving_size.strip() or None
     if payload.item_code is not None:
         item.item_code = payload.item_code.strip() or None
-    if payload.review_status is not None:
-        item.review_status = payload.review_status
     if payload.is_selected is not None:
         item.is_selected = payload.is_selected
     if payload.is_deleted is not None:
@@ -429,9 +685,18 @@ def update_import_item(
             item.price_confidence = 1.0
             item.validation_flags = [f for f in (item.validation_flags or []) if f != "missing_price"]
 
+    if payload.review_status is not None:
+        item.review_status = payload.review_status
+    elif item.review_status not in ("approved", "merged"):
+        has_issues = bool(item.validation_flags) or item.price_paise is None or (item.category and item.category.is_unclassified)
+        item.review_status = "needs_review" if has_issues else "pending"
+
     db.commit()
     db.refresh(item)
-    return _serialize_item(item)
+    stations = db.query(KitchenStation).filter(KitchenStation.is_active == True).all()
+    station_by_code = {s.code.upper(): s for s in stations}
+    default_station = next((s for s in stations if s.id == job.kitchen_station_id), None) if job.kitchen_station_id else None
+    return _serialize_item(item, stations=stations, station_by_code=station_by_code, default_station=default_station)
 
 
 @router.post("/{job_id}/approve", dependencies=[Depends(RequireRoles(["admin"]))])
@@ -456,19 +721,44 @@ async def approve_import_job(
 
     tax_rate = float(payload.tax_rate_percent if payload.tax_rate_percent is not None else job.tax_rate_percent)
 
-    query = db.query(MenuImportItem).filter(
+    base_query = db.query(MenuImportItem).join(MenuImportCategory).filter(
         MenuImportItem.import_job_id == job_id,
         MenuImportItem.is_deleted == False,
+        MenuImportCategory.is_deleted == False,
         MenuImportItem.review_status != "approved",
     )
-    if payload.item_ids:
-        query = query.filter(MenuImportItem.id.in_(payload.item_ids))
-    elif payload.approve_all_valid:
-        query = query.filter(MenuImportItem.price_paise.isnot(None))
-    else:
-        query = query.filter(MenuImportItem.is_selected == True)
+    unclassified_skipped = 0
+    missing_price_skipped = 0
 
-    items_to_approve = query.all()
+    if payload.item_ids:
+        items_to_approve = base_query.filter(MenuImportItem.id.in_(payload.item_ids)).all()
+        unclass_requested = [i.item_name for i in items_to_approve if i.category and i.category.is_unclassified]
+        if unclass_requested:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Assign a category before approving unclassified items: {', '.join(unclass_requested[:5])}",
+            )
+    elif payload.approve_all_valid:
+        all_candidates = base_query.all()
+        unclassified_skipped = sum(1 for i in all_candidates if i.category and i.category.is_unclassified)
+        missing_price_skipped = sum(
+            1 for i in all_candidates
+            if not (i.category and i.category.is_unclassified) and (i.price_paise is None or i.price_paise < 0)
+        )
+        items_to_approve = [
+            i for i in all_candidates
+            if not (i.category and i.category.is_unclassified) and i.price_paise is not None and i.price_paise >= 0
+        ]
+    else:
+        selected_items = base_query.filter(MenuImportItem.is_selected == True).all()
+        unclass_selected = [i.item_name for i in selected_items if i.category and i.category.is_unclassified]
+        if unclass_selected:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Assign a category before approving unclassified items: {', '.join(unclass_selected[:5])}",
+            )
+        items_to_approve = selected_items
+
     if not items_to_approve:
         raise HTTPException(status_code=400, detail="No valid items selected for approval.")
 
@@ -480,83 +770,17 @@ async def approve_import_job(
             detail=f"Cannot approve items without a valid price: {', '.join(missing_price_names[:5])}",
         )
 
-    existing_cats = {c.name.strip().lower(): c for c in db.query(FoodCategory).all()}
-    next_display_order = max((c.display_order for c in existing_cats.values()), default=0) + 1
-    existing_codes = {m.code.upper() for m in db.query(MenuItem.code).all()}
-    existing_pairs = {
-        (m.category_id, m.name.strip().lower())
-        for m in db.query(MenuItem.category_id, MenuItem.name).all()
-    }
-
-    categories_created = 0
-    items_created = 0
-    items_skipped = 0
-    code_seq = 1
-
     try:
-        for imp_item in items_to_approve:
-            cat_name = (imp_item.category.category_name if imp_item.category else "Unclassified Items").strip()
-            cat_key = cat_name.lower()
-            prod_cat = existing_cats.get(cat_key)
-            if not prod_cat:
-                prod_cat = FoodCategory(
-                    name=cat_name,
-                    display_order=next_display_order,
-                    is_active=True,
-                )
-                db.add(prod_cat)
-                db.flush()
-                existing_cats[cat_key] = prod_cat
-                next_display_order += 1
-                categories_created += 1
-
-            pair_key = (prod_cat.id, imp_item.item_name.strip().lower())
-            if pair_key in existing_pairs:
-                imp_item.review_status = "approved"
-                items_skipped += 1
-                continue
-
-            station = default_station
-            if not station:
-                inferred_code = infer_station_code(prod_cat.name, imp_item.item_name)
-                station = station_by_code.get(inferred_code) or station_by_code.get("MAIN") or stations[0]
-
-            candidate_code = (imp_item.item_code or "").strip().upper()
-            if not candidate_code or candidate_code in existing_codes:
-                while True:
-                    candidate_code = f"PDF-{code_seq:03d}"
-                    code_seq += 1
-                    if candidate_code not in existing_codes:
-                        break
-            existing_codes.add(candidate_code)
-
-            prod_item = MenuItem(
-                category_id=prod_cat.id,
-                kitchen_station_id=station.id,
-                name=imp_item.item_name.strip(),
-                code=candidate_code,
-                description=imp_item.description,
-                base_price_paise=int(imp_item.price_paise),
-                tax_rate_percent=tax_rate,
-                is_veg=True if imp_item.is_veg is None else bool(imp_item.is_veg),
-                is_available=True,
-            )
-            db.add(prod_item)
-            db.flush()
-
-            for imp_var in imp_item.variants:
-                db.add(
-                    MenuVariant(
-                        menu_item_id=prod_item.id,
-                        variant_name=imp_var.variant_name,
-                        price_paise=int(imp_var.price_paise),
-                    )
-                )
-
-            existing_pairs.add(pair_key)
-            imp_item.review_status = "approved"
-            imp_item.approved_menu_item_id = prod_item.id
-            items_created += 1
+        save_stats = persist_import_items_to_catalog(
+            db=db,
+            job=job,
+            items_to_approve=items_to_approve,
+            chosen_station_id=chosen_station_id,
+            tax_rate_percent=tax_rate,
+        )
+        categories_created = save_stats["categories_created"]
+        items_created = save_stats["items_created"]
+        items_skipped = save_stats["items_skipped"]
 
         remaining_pending = (
             db.query(MenuImportItem)
@@ -570,9 +794,17 @@ async def approve_import_job(
         if remaining_pending == 0:
             job.processing_status = "approved"
         db.commit()
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Failed to save approved menu items: {exc}")
+
+    pages = job.pages or []
+    ocr_pages = sum(1 for p in pages if p.extraction_method in ("ocr", "hybrid"))
+    completed_pages = sum(1 for p in pages if p.extraction_status == "completed")
+    failed_pages = sum(1 for p in pages if p.extraction_status == "failed")
 
     await manager.broadcast("MENU_UPDATED", {"action": "pdf_import_approved", "items_created": items_created})
     return {
@@ -580,6 +812,12 @@ async def approve_import_job(
         "categories_created": categories_created,
         "items_created": items_created,
         "items_skipped": items_skipped,
+        "unclassified_skipped": unclassified_skipped,
+        "missing_price_skipped": missing_price_skipped,
+        "total_pages": job.total_pages or len(pages),
+        "processed_pages": completed_pages if pages else job.processed_pages,
+        "ocr_pages": ocr_pages,
+        "failed_pages": failed_pages,
         "job_status": job.processing_status,
     }
 
@@ -596,15 +834,20 @@ def reject_import_job(job_id: str, db: Session = Depends(get_db)):
 def retry_import_job(
     job_id: str,
     background_tasks: BackgroundTasks,
+    failed_only: bool = Query(True),
+    auto_import: bool = Query(False),
     db: Session = Depends(get_db),
 ):
     job = _get_job_or_404(db, job_id)
     if not os.path.isfile(job.file_path):
         raise HTTPException(status_code=404, detail="Original PDF file not found for retry.")
+    completed_cnt = sum(1 for p in (job.pages or []) if p.extraction_status == "completed") if failed_only else 0
     job.processing_status = "pending"
-    job.processed_pages = 0
+    job.processed_pages = completed_cnt
     job.error_message = None
     db.commit()
     db.refresh(job)
-    background_tasks.add_task(_run_job_in_background, job.id)
-    return job
+    background_tasks.add_task(_run_job_in_background, job.id, failed_only, auto_import)
+    resp = _serialize_job_status(db, job)
+    resp.auto_imported = bool(auto_import)
+    return resp

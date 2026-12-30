@@ -15,6 +15,7 @@ from backend.app.api.v1.api_router import api_v1_router
 from backend.app.services.backup_service import backup_scheduler_loop
 from backend.app.sockets.connection_manager import manager
 from backend.app.auth.security import decode_token
+from backend.app.services.menu_import.gemini_parser import is_gemini_enabled
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -96,7 +97,8 @@ def health_check():
         "status": "online",
         "business_name": settings.BUSINESS_NAME,
         "mode": "Local On-Premises Server",
-        "api_version": "v1"
+        "api_version": "v1",
+        "gemini_enabled": is_gemini_enabled(),
     }
 
 # Real-Time WebSocket endpoint

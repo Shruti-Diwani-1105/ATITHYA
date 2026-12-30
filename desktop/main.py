@@ -73,11 +73,13 @@ def start_backend_daemon(host: str, port: int, state: Dict[str, Any]) -> None:
             log_level="warning",
             use_colors=False,
         )
-    except Exception as exc:
+        if not state.get("ready"):
+            state["error"] = "Local server exited before becoming ready."
+    except BaseException as exc:
         state["error"] = f"{type(exc).__name__}: {exc}"
 
 
-def wait_for_server(port: int, state: Dict[str, Any], timeout: float = 15.0) -> bool:
+def wait_for_server(port: int, state: Dict[str, Any], timeout: float = 45.0) -> bool:
     """Wait until backend server responds to /health check or fails with an error."""
     start_time = time.time()
     while time.time() - start_time < timeout:
@@ -160,7 +162,7 @@ def main() -> None:
         bg_thread.start()
 
         def _poll_server_ready() -> None:
-            if wait_for_server(active_port, server_state, timeout=15.0):
+            if wait_for_server(active_port, server_state, timeout=45.0):
                 print(f"Embedded local server daemon is ready on http://127.0.0.1:{active_port}.")
             elif not server_state.get("error"):
                 server_state["timed_out"] = True

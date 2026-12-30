@@ -49,12 +49,22 @@ class Settings(BaseSettings):
     RESTAURANT_SGST_RATE: float = 2.5
     HOTEL_ROOM_GST_RATE: float = 5.0  # 2.5% CGST + 2.5% SGST
 
-    # PDF Menu Import Settings
+    # PDF Menu Import & Gemini AI Parser Settings
     MENU_IMPORT_UPLOAD_DIR: str = os.getenv("MENU_IMPORT_UPLOAD_DIR", "uploads/menu_imports")
     MENU_IMPORT_MAX_FILE_SIZE_MB: int = int(os.getenv("MENU_IMPORT_MAX_FILE_SIZE_MB", "25"))
     MENU_IMPORT_RETENTION_DAYS: int = int(os.getenv("MENU_IMPORT_RETENTION_DAYS", "30"))
     MENU_IMPORT_OCR_LANGUAGES: str = os.getenv("MENU_IMPORT_OCR_LANGUAGES", "eng")
+    MENU_IMPORT_OCR_WORKERS: int = int(os.getenv("MENU_IMPORT_OCR_WORKERS", "2"))
     TESSERACT_CMD: Optional[str] = os.getenv("TESSERACT_CMD", None)
+    GEMINI_API_KEY: Optional[str] = os.getenv("GEMINI_API_KEY", None)
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    GEMINI_FALLBACK_MODELS: str = os.getenv(
+        "GEMINI_FALLBACK_MODELS",
+        "gemini-3.1-flash-lite-preview,gemini-3.5-flash-lite,gemini-3-flash-preview",
+    )
+    GEMINI_ENABLED: bool = os.getenv("GEMINI_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+    GEMINI_TIMEOUT_SECONDS: float = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "25.0"))
+    GEMINI_MAX_CONCURRENT_PAGES: int = int(os.getenv("GEMINI_MAX_CONCURRENT_PAGES", "4"))
 
     class Config:
         case_sensitive = True

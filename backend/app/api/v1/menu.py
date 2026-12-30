@@ -1,12 +1,19 @@
 from typing import Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from backend.app.services.menu_pdf_parser import extract_menu_items_from_pdf, infer_station_code
+from backend.app.services.menu_import.duplicate_detector import normalize_menu_text
+from backend.app.services.menu_pdf_parser import (
+    extract_menu_items_from_pdf,
+    generate_unique_menu_code,
+    infer_station_code,
+    resolve_kitchen_station,
+)
+from sqlalchemy import and_, func
 from sqlalchemy.orm import Session
 from backend.app.database.session import get_db
 from backend.app.models.restaurant import FoodCategory, MenuItem, MenuVariant, OrderItem
 from backend.app.models.kitchen import KitchenStation
 from backend.app.schemas.restaurant import (
-    FoodCategoryCreate, FoodCategoryResponse,
+    FoodCategoryCreate, FoodCategoryMergeRequest, FoodCategoryResponse, FoodCategoryUpdate,
     MenuItemCreate, MenuItemUpdate, MenuItemResponse
 )
 from backend.app.api.deps import RequireRoles
@@ -47,8 +54,41 @@ def _serialize_menu_item(item: MenuItem) -> MenuItemResponse:
     )
 
 @router.get("/categories", response_model=List[FoodCategoryResponse])
-def get_categories(db: Session = Depends(get_db)):
-    return db.query(FoodCategory).order_by(FoodCategory.display_order).all()
+def get_categories(
+    non_empty_only: bool = False,
+    available_only: bool = False,
+    db: Session = Depends(get_db),
+):
+    valid_item_conditions = [
+        MenuItem.category_id == FoodCategory.id,
+        MenuItem.name.isnot(None),
+        func.length(func.trim(MenuItem.name)) > 0,
+        MenuItem.base_price_paise >= 0,
+    ]
+    if available_only:
+        valid_item_conditions.append(MenuItem.is_available == True)
+
+    item_count_expr = func.count(MenuItem.id).label("item_count")
+    query = (
+        db.query(FoodCategory, item_count_expr)
+        .outerjoin(MenuItem, and_(*valid_item_conditions))
+        .group_by(FoodCategory.id)
+    )
+    if non_empty_only:
+        query = query.filter(FoodCategory.is_active == True).having(item_count_expr > 0)
+
+    rows = query.order_by(FoodCategory.display_order, FoodCategory.name).all()
+    return [
+        FoodCategoryResponse(
+            id=cat.id,
+            name=cat.name,
+            display_order=cat.display_order,
+            icon=cat.icon,
+            is_active=cat.is_active,
+            item_count=int(cnt or 0),
+        )
+        for cat, cnt in rows
+    ]
 
 @router.post("/categories", response_model=FoodCategoryResponse, dependencies=[Depends(RequireRoles(["admin"]))])
 async def create_category(payload: FoodCategoryCreate, db: Session = Depends(get_db)):
@@ -88,6 +128,69 @@ async def delete_category(category_id: str, force: bool = False, db: Session = D
     db.commit()
     await manager.broadcast("MENU_UPDATED", {"action": "category_deleted", "category_id": category_id})
     return {"message": f"Category '{cat_name}' deleted."}
+
+
+@router.put("/categories/{category_id}", response_model=FoodCategoryResponse, dependencies=[Depends(RequireRoles(["admin"]))])
+async def update_category(category_id: str, payload: FoodCategoryUpdate, db: Session = Depends(get_db)):
+    cat = db.query(FoodCategory).filter(FoodCategory.id == category_id).first()
+    if not cat:
+        raise HTTPException(status_code=404, detail="Category not found")
+    data = payload.model_dump(exclude_unset=True)
+    if "name" in data and data["name"] is not None:
+        clean_name = data["name"].strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Category name cannot be empty")
+        dup = (
+            db.query(FoodCategory)
+            .filter(FoodCategory.id != category_id)
+            .all()
+        )
+        if any(c.name.strip().lower() == clean_name.lower() for c in dup):
+            raise HTTPException(status_code=400, detail=f"Category '{clean_name}' already exists")
+        cat.name = clean_name
+    if "display_order" in data and data["display_order"] is not None:
+        cat.display_order = data["display_order"]
+    if "icon" in data:
+        cat.icon = data["icon"]
+    if "is_active" in data and data["is_active"] is not None:
+        cat.is_active = data["is_active"]
+    db.commit()
+    db.refresh(cat)
+    await manager.broadcast("MENU_UPDATED", {"action": "category_updated", "category_id": cat.id})
+    return cat
+
+
+@router.post("/categories/{category_id}/merge", dependencies=[Depends(RequireRoles(["admin"]))])
+async def merge_category_into_target(
+    category_id: str,
+    payload: FoodCategoryMergeRequest,
+    db: Session = Depends(get_db),
+):
+    """Safely move all dishes from a misclassified/duplicate category into a target category and delete the source."""
+    source = db.query(FoodCategory).filter(FoodCategory.id == category_id).first()
+    if not source:
+        raise HTTPException(status_code=404, detail="Source category not found")
+    target = db.query(FoodCategory).filter(FoodCategory.id == payload.target_category_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Target category not found")
+    if source.id == target.id:
+        raise HTTPException(status_code=400, detail="Source and target categories must be different")
+
+    source_items = db.query(MenuItem).filter(MenuItem.category_id == source.id).all()
+    for item in source_items:
+        item.category_id = target.id
+
+    source_name = source.name
+    db.flush()
+    db.delete(source)
+    db.commit()
+    await manager.broadcast("MENU_UPDATED", {"action": "category_merged", "source_category_id": category_id, "target_category_id": target.id})
+    return {
+        "message": f"Moved {len(source_items)} dish(es) from '{source_name}' to '{target.name}' and removed '{source_name}'.",
+        "moved_items": len(source_items),
+        "deleted_category_id": category_id,
+        "target_category_id": target.id,
+    }
 
 @router.get("/items", response_model=List[MenuItemResponse])
 def list_menu_items(
@@ -225,17 +328,24 @@ async def import_menu_from_pdf(
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Could not read PDF file: {exc}")
 
-    parsed_items = [
+    all_priced_items = [
         item
         for cat in extraction.categories
         for item in cat.items
         if item.price_paise is not None and item.price_paise > 0
     ]
+    parsed_items = [item for item in all_priced_items if not item.is_unclassified]
+    unclassified_skipped = len(all_priced_items) - len(parsed_items)
 
-    if not parsed_items:
+    if not all_priced_items:
         raise HTTPException(
             status_code=400,
             detail="No menu items with prices could be extracted from this PDF.",
+        )
+    if not parsed_items:
+        raise HTTPException(
+            status_code=400,
+            detail="Items were extracted without confident categories. Please use the Menu PDF Import preview workflow to review and assign categories.",
         )
 
     stations = db.query(KitchenStation).filter(KitchenStation.is_active == True).all()
@@ -247,11 +357,11 @@ async def import_menu_from_pdf(
     if kitchen_station_id and not default_station:
         raise HTTPException(status_code=400, detail="Invalid kitchen_station_id")
 
-    existing_cats = {c.name.strip().lower(): c for c in db.query(FoodCategory).all()}
+    existing_cats = {normalize_menu_text(c.name): c for c in db.query(FoodCategory).all()}
     next_display_order = max((c.display_order for c in existing_cats.values()), default=0) + 1
     existing_codes = {m.code.upper() for m in db.query(MenuItem.code).all()}
     existing_pairs = {
-        (m.category_id, m.name.strip().lower())
+        (m.category_id, normalize_menu_text(m.name))
         for m in db.query(MenuItem.category_id, MenuItem.name).all()
     }
 
@@ -263,12 +373,12 @@ async def import_menu_from_pdf(
     code_seq = 1
 
     for ext_item in parsed_items:
-        cat_name = ext_item.category_name.strip()
-        dish_name = ext_item.name.strip()
+        cat_name = ext_item.category_name.strip()[:100]
+        dish_name = ext_item.name.strip()[:150]
         price_paise = int(ext_item.price_paise)
         is_veg = True if ext_item.is_veg is None else bool(ext_item.is_veg)
 
-        cat_key = cat_name.lower()
+        cat_key = normalize_menu_text(cat_name)
         cat = existing_cats.get(cat_key)
         if not cat:
             cat = FoodCategory(
@@ -283,24 +393,20 @@ async def import_menu_from_pdf(
             categories_created += 1
             created_category_names.append(cat.name)
 
-        pair_key = (cat.id, dish_name.lower())
+        pair_key = (cat.id, normalize_menu_text(dish_name))
         if pair_key in existing_pairs:
             items_skipped += 1
             continue
 
-        station = default_station
-        if not station:
-            inferred_code = infer_station_code(cat.name, dish_name)
-            station = station_by_code.get(inferred_code) or station_by_code.get("MAIN") or stations[0]
-
-        candidate_code = (ext_item.item_code or "").strip().upper()
-        if not candidate_code or candidate_code in existing_codes:
-            while True:
-                candidate_code = f"PDF-{code_seq:03d}"
-                code_seq += 1
-                if candidate_code not in existing_codes:
-                    break
-        existing_codes.add(candidate_code)
+        station = resolve_kitchen_station(
+            None,
+            default_station,
+            cat.name,
+            dish_name,
+            stations,
+            station_by_code,
+        )
+        candidate_code, code_seq = generate_unique_menu_code(ext_item.item_code, existing_codes, code_seq)
 
         item = MenuItem(
             category_id=cat.id,
@@ -337,6 +443,7 @@ async def import_menu_from_pdf(
         "categories_created": categories_created,
         "items_created": items_created,
         "items_skipped": items_skipped,
+        "unclassified_skipped": unclassified_skipped,
         "created_categories": created_category_names,
         "created_items": created_item_names,
     }

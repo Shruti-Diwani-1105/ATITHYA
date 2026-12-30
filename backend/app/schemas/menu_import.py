@@ -17,6 +17,8 @@ class MenuImportItemResponse(BaseModel):
     id: str
     category_id: str
     category_name: Optional[str] = None
+    kitchen_station_id: Optional[str] = None
+    kitchen_station_name: Optional[str] = None
     item_name: str
     description: Optional[str] = None
     price: Optional[float] = None
@@ -78,6 +80,24 @@ class MenuImportJobResponse(BaseModel):
     processing_status: str
     total_pages: int
     processed_pages: int
+    completed_pages: int = 0
+    processing_pages: List[int] = []
+    digital_pages: int = 0
+    ocr_pages: int = 0
+    failed_pages: int = 0
+    items_extracted_so_far: int = 0
+    current_stage: str = "pending"
+    processing_time_ms: Optional[int] = None
+    auto_imported: bool = False
+    saved_items_count: int = 0
+    categories_created_count: int = 0
+    duplicate_skipped_count: int = 0
+    missing_price_count: int = 0
+    needs_category_count: int = 0
+    possible_duplicate_count: int = 0
+    unresolved_items_count: int = 0
+    parser_engine: str = "hybrid_local"
+    fallback_reason: Optional[str] = None
     tax_rate_percent: float
     kitchen_station_id: Optional[str] = None
     ocr_languages: str
@@ -92,14 +112,24 @@ class MenuImportJobResponse(BaseModel):
 
 
 class MenuImportPreviewSummary(BaseModel):
+    total_pages: int = 0
+    processed_pages: int = 0
+    ocr_pages: int = 0
+    failed_pages: int = 0
+    failed_page_errors: List[str] = []
     total_categories: int
     total_items: int
+    classified_items: int = 0
+    ready_to_import_items: int = 0
     high_confidence_items: int
     medium_confidence_items: int
     low_confidence_items: int
     missing_price_items: int
     duplicate_flagged_items: int
     unclassified_items: int
+    uncertain_items: int = 0
+    parser_engine: str = "hybrid_local"
+    fallback_reason: Optional[str] = None
 
 
 class MenuImportPreviewResponse(BaseModel):
@@ -120,12 +150,27 @@ class CategoriesBatchUpdateRequest(BaseModel):
     delete_category_ids: List[str] = []
 
 
+class MenuImportItemCreateRequest(BaseModel):
+    category_id: str
+    kitchen_station_id: Optional[str] = None
+    item_name: str = Field(..., min_length=1, max_length=200)
+    description: Optional[str] = None
+    price: Optional[float] = Field(None, ge=0)
+    is_veg: Optional[bool] = True
+    spice_level: Optional[str] = None
+    serving_size: Optional[str] = None
+    item_code: Optional[str] = None
+    is_selected: bool = True
+
+
 class MenuImportItemUpdateRequest(BaseModel):
     category_id: Optional[str] = None
+    kitchen_station_id: Optional[str] = None
     item_name: Optional[str] = Field(None, min_length=1, max_length=200)
     description: Optional[str] = None
     price: Optional[float] = Field(None, ge=0)
     is_veg: Optional[bool] = None
+    clear_is_veg: bool = False
     spice_level: Optional[str] = None
     serving_size: Optional[str] = None
     item_code: Optional[str] = None
